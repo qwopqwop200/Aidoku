@@ -218,7 +218,7 @@ struct TranslationHTTPCodecTests {
         configuration.reasoningEffort = .none
         #expect(TranslationHTTPCodec.outputTokenLimit(configuration, request) == TranslationHTTPCodec.maxOutputTokens)
         request.translatesPageLettering = true
-        #expect(TranslationHTTPCodec.outputTokenLimit(configuration, request) == 512 + 48 * 2 + 2 * 5)
+        #expect(TranslationHTTPCodec.outputTokenLimit(configuration, request) == 2 * (512 + 48 * 2 + 2 * 5))
         configuration.reasoningEffort = .low
         #expect(TranslationHTTPCodec.outputTokenLimit(configuration, request) == TranslationHTTPCodec.maxOutputTokens)
     }

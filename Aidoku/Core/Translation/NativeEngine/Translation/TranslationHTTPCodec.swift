@@ -4,13 +4,13 @@ enum TranslationHTTPCodec {
     static let maxOutputTokens = 8192
 
     /// Page lettering without reasoning answers in ~26 tokens per block (dev/train p99 478, max
-    /// 621). Rare sampling loops ran to the 8192 cap (~55 s); this cap keeps >= 3x headroom over
-    /// every measured page and ends a loop in a few seconds. Reasoning spends output tokens, so
-    /// other efforts and non-page calls keep the full cap.
+    /// 621). Rare sampling loops ran to the 8192 cap (~55 s); this cap keeps >= 6x headroom over
+    /// every measured page (doubled after a 7-block page was cut off) and still ends a loop well
+    /// before 8192. Reasoning spends output tokens, so other efforts and non-page calls keep the full cap.
     static func outputTokenLimit(_ configuration: RemoteTranslationConfiguration, _ request: RemoteTranslationRequest) -> Int {
         guard request.translatesPageLettering == true, configuration.reasoningEffort == .none else { return maxOutputTokens }
         let characters = request.segments.reduce(0) { $0 + $1.text.count }
-        return min(maxOutputTokens, 512 + 48 * request.segments.count + 2 * characters)
+        return min(maxOutputTokens, 2 * (512 + 48 * request.segments.count + 2 * characters))
     }
     static let samplingTemperature: Double = 1
     static let samplingTopP = 0.95
