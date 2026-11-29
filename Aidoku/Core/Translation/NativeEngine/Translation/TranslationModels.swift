@@ -12,7 +12,7 @@ extension RemoteTranslationError {
     /// A reply cut off at the output cap (a page answer stuck in a sampling loop).
     static func isTruncation(_ error: Error) -> Bool {
         guard case let RemoteTranslationError.invalidResponse(reason) = error else { return false }
-        return reason == "the Responses API response is incomplete" || reason == "the chat completion was truncated"
+        return reason.hasPrefix("the Responses API response is incomplete") || reason.hasPrefix("the chat completion was truncated")
     }
 }
 

@@ -381,16 +381,23 @@ enum TranslationHTTPCodec {
     }
 
     private static func responsesEnvelopeText(_ root: [String: Any]) throws -> String {
+        let usage = root["usage"] as? [String: Any]
         if let error = root["error"], !(error is NSNull) {
-            throw RemoteTranslationError.invalidResponse("the Responses API returned an error object")
+            let fields = error as? [String: Any]
+            throw RemoteTranslationError.invalidResponse("the Responses API returned an error object"
+                + stopDetail(["code": fields?["code"], "type": fields?["type"]]))
         }
         let hasIncompleteDetails = root["incomplete_details"] != nil && !(root["incomplete_details"] is NSNull)
         let status = root["status"] as? String
         if status == "incomplete" || hasIncompleteDetails {
-            throw RemoteTranslationError.invalidResponse("the Responses API response is incomplete")
+            throw RemoteTranslationError.invalidResponse("the Responses API response is incomplete" + stopDetail([
+                "reason": (root["incomplete_details"] as? [String: Any])?["reason"],
+                "output_tokens": usage?["output_tokens"], "max_output_tokens": root["max_output_tokens"],
+            ]))
         }
         if let status, status != "completed" {
-            throw RemoteTranslationError.invalidResponse("the Responses API did not complete successfully")
+            throw RemoteTranslationError.invalidResponse("the Responses API did not complete successfully"
+                + stopDetail(["status": status]))
         }
 
         guard let output = root["output"] as? [Any] else {
@@ -400,7 +407,8 @@ enum TranslationHTTPCodec {
         for outputItem in output {
             guard let item = outputItem as? [String: Any] else { continue }
             if let itemStatus = item["status"] as? String, itemStatus != "completed" {
-                throw RemoteTranslationError.invalidResponse("a Responses API output item did not complete")
+                throw RemoteTranslationError.invalidResponse("a Responses API output item did not complete"
+                    + stopDetail(["status": itemStatus, "output_tokens": usage?["output_tokens"]]))
             }
             guard let content = item["content"] as? [Any] else { continue }
             for contentItem in content {
@@ -431,7 +439,8 @@ enum TranslationHTTPCodec {
             throw RemoteTranslationError.invalidResponse("expected exactly one chat completion choice at index zero")
         }
         try validateChatFinish(reason: choice["finish_reason"] as? String,
-                               refused: (message["refusal"] as? String)?.isEmpty == false)
+                               refused: (message["refusal"] as? String)?.isEmpty == false,
+                               completionTokens: (root["usage"] as? [String: Any])?["completion_tokens"])
         if let content = message["content"] as? String {
             return content
         }
@@ -448,14 +457,31 @@ enum TranslationHTTPCodec {
         throw RemoteTranslationError.invalidResponse("missing chat completion message content")
     }
 
-    private static func validateChatFinish(reason: String?, refused: Bool) throws {
+    private static func validateChatFinish(reason: String?, refused: Bool, completionTokens: Any? = nil) throws {
         if refused || reason == "content_filter" { throw RemoteTranslationError.refused }
         if reason == "length" {
-            throw RemoteTranslationError.invalidResponse("the chat completion was truncated")
+            throw RemoteTranslationError.invalidResponse("the chat completion was truncated"
+                + stopDetail(["finish_reason": reason, "completion_tokens": completionTokens]))
         }
         guard reason == "stop" else {
-            throw RemoteTranslationError.invalidResponse("the chat completion did not finish with text")
+            throw RemoteTranslationError.invalidResponse("the chat completion did not finish with text"
+                + stopDetail(["finish_reason": reason ?? "none", "completion_tokens": completionTokens]))
         }
+    }
+
+    /// " (key=value, ...)" from provider stop fields for logs: short identifier-like values and
+    /// numbers only, so no response text or message can leak through.
+    static func stopDetail(_ fields: [String: Any?]) -> String {
+        let parts = fields.sorted { $0.key < $1.key }.compactMap { key, value -> String? in
+            switch value {
+            case let number as NSNumber: return "\(key)=\(number.intValue)"
+            case let text as String:
+                let safe = text.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "_-.".unicodeScalars.contains($0) }
+                return safe && text.count <= 40 ? "\(key)=\(text)" : nil
+            default: return nil
+            }
+        }
+        return parts.isEmpty ? "" : " (" + parts.joined(separator: ", ") + ")"
     }
 
     private static func parseTranslationEnvelope(

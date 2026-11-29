@@ -100,7 +100,7 @@ struct TranslationHTTPCodecTests {
         }
         let incomplete = try JSONSerialization.data(withJSONObject: [
             "status": "incomplete", "incomplete_details": ["reason": "max_output_tokens"], "output": []] as [String: Any])
-        #expect(throws: RemoteTranslationError.invalidResponse("the Responses API response is incomplete")) {
+        #expect(throws: RemoteTranslationError.invalidResponse("the Responses API response is incomplete (reason=max_output_tokens)")) {
             try TranslationHTTPCodec.responseTranslations(from: incomplete, protocol: .responses,
                 expectedSegmentIDs: [RemoteTranslationRequest.singleSegmentID])
         }

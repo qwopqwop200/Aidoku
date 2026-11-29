@@ -464,7 +464,7 @@ actor TranslationService {
                         "translation is still in source language"
                     ]
                     ReaderTranslationDiagnostics.record("api_invalid_response", count: attempt,
-                                                        code: knownReasons.firstIndex(of: reason).map { $0 + 1 } ?? 0)
+                                                        code: knownReasons.firstIndex(where: { reason.hasPrefix($0) }).map { $0 + 1 } ?? 0)
                 }
                 // A page answer cut off at the output cap is a sampling loop, not a format
                 // error: try once more with another seed.
