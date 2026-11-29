@@ -2,6 +2,7 @@ import Foundation
 import NaturalLanguage
 
 /// Apply the source-language policy before provider requests; excluded text keeps its source.
+/// App-settings entry points live in ReaderTranslationLanguageFilter+Settings.swift.
 enum ReaderTranslationLanguageFilter {
     private static func isKana(_ scalar: Unicode.Scalar) -> Bool {
         (0x3040...0x30FF).contains(scalar.value) || (0xFF66...0xFF9D).contains(scalar.value)
@@ -78,27 +79,6 @@ enum ReaderTranslationLanguageFilter {
 
     static func normalized(_ codes: [String]) -> [String] { Set(codes.map(canonical)).sorted() }
 
-    /// Nil preserves the all-language cache identity.
-    static func identity(settings: ReaderTranslationSettings) -> [String]? {
-        var language = languageIdentity(settings: settings)
-        if settings.usesOCRLanguagePolicy {
-            language = ["ocr-source-manga-v5-ja-zh-en-short-latin"] + (language ?? [])
-        }
-        if settings.filterBackgroundWithLLM { language = (language ?? []) + [TranslationHTTPCodec.backgroundPolicy] }
-        if settings.filterSFXWithLLM { language = (language ?? []) + [TranslationHTTPCodec.sfxPolicy] }
-        return language
-    }
-
-    private static func languageIdentity(settings: ReaderTranslationSettings) -> [String]? {
-        let source = canonical(settings.sourceLanguage)
-        if source == "auto" {
-            let languages = normalized(settings.translationSourceLanguages)
-            return languages.isEmpty ? nil : ["source-filter-v3-excluded-source-ownership", "auto"] + languages
-        }
-        guard AutomaticSourceLanguageDetector.automaticallyClassifiableLanguageCodes.contains(source) else { return nil }
-        return ["source-filter-v3-excluded-source-ownership", "fixed", source]
-    }
-
     /// Shorter Latin-only text is translated whatever its detected language (NaturalLanguage misnames
     /// short English and romanized lines); the middle of the 10-30 plateau on the GT pages.
     static let shortLatinLetters = 20
@@ -128,17 +108,21 @@ enum ReaderTranslationLanguageFilter {
         }
     }
 
-    static func apply(_ regions: [ReaderTranslationRegion], settings: ReaderTranslationSettings) -> [ReaderTranslationRegion] {
-        regions.filter { allowsSource($0.source, settings: settings) }
+    /// The settings the source-language rule reads; the batch host builds one without app settings.
+    struct SourcePolicy: Sendable {
+        var sourceLanguage: String
+        var sourceLanguages: [String] = []
+        var targetLanguage: String
+        var usesOCRLanguagePolicy = true
     }
 
     /// The per-text rule of `apply`.
-    static func allowsSource(_ text: String, settings: ReaderTranslationSettings) -> Bool {
-        let source = canonical(settings.sourceLanguage)
-        let languages = normalized(settings.translationSourceLanguages)
+    static func allowsSource(_ text: String, policy: SourcePolicy) -> Bool {
+        let source = canonical(policy.sourceLanguage)
+        let languages = normalized(policy.sourceLanguages)
         return isLanguageNeutralSymbols(text) ||
-            ((!settings.usesOCRLanguagePolicy || allowsModelSource(text)) &&
-            !isAlreadyTargetLanguage(text, target: settings.targetLanguage) &&
+            ((!policy.usesOCRLanguagePolicy || allowsModelSource(text)) &&
+            !isAlreadyTargetLanguage(text, target: policy.targetLanguage) &&
             AutomaticSourceLanguageDetector.allowsOCRText(text, configuredSourceLanguage: source, automaticLanguageFilter: languages))
     }
 
@@ -147,28 +131,16 @@ enum ReaderTranslationLanguageFilter {
 
     /// The legacy rule, plus Han-only text (which NaturalLanguage cannot split
     /// between Japanese and Chinese) whenever any Han-script language is allowed.
-    static func allowsPipelineSource(_ text: String, settings: ReaderTranslationSettings) -> Bool {
-        if allowsSource(text, settings: settings) { return true }
+    static func allowsPipelineSource(_ text: String, policy: SourcePolicy) -> Bool {
+        if allowsSource(text, policy: policy) { return true }
         let letters = text.unicodeScalars.filter { $0.properties.isAlphabetic }
         guard !letters.isEmpty, letters.allSatisfy({ isHan($0) || (0xF900...0xFAFF).contains($0.value) }) else { return false }
-        let source = canonical(settings.sourceLanguage)
-        let allowed = source == "auto" ? normalized(settings.translationSourceLanguages) : [source]
+        let source = canonical(policy.sourceLanguage)
+        let allowed = source == "auto" ? normalized(policy.sourceLanguages) : [source]
         let hanLanguages: Set<String> = ["ja", "zh", "zh-Hant"]
         return (allowed.isEmpty || allowed.contains(where: hanLanguages.contains)) &&
-            !isAlreadyTargetLanguage(text, target: settings.targetLanguage)
+            !isAlreadyTargetLanguage(text, target: policy.targetLanguage)
     }
 
-    /// Filtered-out lettering keeps its source text; only eligible IDs receive provider text.
-    static func preservingExcludedSource(
-        original: [ReaderTranslationRegion], translated: [ReaderTranslationRegion], eligibleIDs: Set<String>
-    ) -> [ReaderTranslationRegion] {
-        let completed = Dictionary(translated.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return original.map { source in
-            if eligibleIDs.contains(source.id) { return completed[source.id] ?? source }
-            var kept = source
-            kept.translation = source.source
-            kept.translationReuseIdentity = nil
-            return kept
-        }
-    }
+
 }

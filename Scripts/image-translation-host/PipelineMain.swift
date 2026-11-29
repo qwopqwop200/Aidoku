@@ -263,6 +263,21 @@ enum PipelineMain {
                 return output
             }
         }
+        // The app's source-language filter: ineligible blocks are never sent and keep their source pixels.
+        let sourcePolicy = ReaderTranslationLanguageFilter.SourcePolicy(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage)
+        @Sendable func eligible(_ blocks: [PipelineBlock]) -> Set<Int> {
+            Set(PipelineTranslation.translatable(blocks).filter {
+                ReaderTranslationLanguageFilter.allowsPipelineSource($0.sourceText, policy: sourcePolicy)
+            }.map(\.id))
+        }
+        @Sendable func keepingSource(_ blocks: [PipelineBlock], eligible ids: Set<Int>) -> [PipelineBlock] {
+            blocks.map { block in
+                guard block.translation != nil, !ids.contains(block.id) else { return block }
+                var kept = block
+                kept.translation = nil
+                return kept
+            }
+        }
         /// S5 for one page. `jpeg` is encoded concurrently with S1-S4 (live mode only).
         func translator(for jpeg: Task<Data, Error>?) -> PipelineTranslator {
             { page, blocks in
@@ -271,15 +286,19 @@ enum PipelineMain {
                     return blocks
                 case .replay:
                     if delay > 0 { try await Task.sleep(nanoseconds: delay * 1_000_000) }
-                    return replayed(page.id, blocks)
+                    return keepingSource(replayed(page.id, blocks), eligible: eligible(blocks))
                 case .live:
-                    guard !PipelineTranslation.translatable(blocks).isEmpty else { return blocks }
+                    let ids = eligible(blocks)
+                    guard !ids.isEmpty else { return blocks }
                     let image = try await jpeg?.value
-                    return try await gate.with { _ in
-                        try await PipelineTranslation.translate(blocks, pageSize: CGSize(width: page.width, height: page.height),
+                    let translated = try await gate.with { _ in
+                        try await PipelineTranslation.translate(blocks.filter { ids.contains($0.id) },
+                            pageSize: CGSize(width: page.width, height: page.height),
                             client: client, configuration: configuration, sourceLanguage: sourceLanguage,
                             targetLanguage: targetLanguage, imageJPEG: image)
                     }
+                    let byID = Dictionary(translated.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    return blocks.map { ids.contains($0.id) ? byID[$0.id] ?? $0 : $0 }
                 }
             }
         }
@@ -288,8 +307,10 @@ enum PipelineMain {
         func hooks(_ pageID: String) -> PipelineHooks {
             switch mode {
             case .ocrOnly: PipelineHooks(predictTranslated: { _ in [] })
-            case .replay: PipelineHooks(predictTranslated: { Set(replayed(pageID, $0).filter(PipelineLayout.isPaintable).map(\.id)) })
-            case .live: PipelineHooks()
+            case .replay: PipelineHooks(predictTranslated: {
+                Set(replayed(pageID, $0).filter(PipelineLayout.isPaintable).map(\.id)).intersection(eligible($0))
+            })
+            case .live: PipelineHooks(predictTranslated: { eligible($0) })
             }
         }
 

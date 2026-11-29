@@ -52,7 +52,8 @@ do {
       + ["RemoteTranslationClient", "TranslationHTTPCodec", "BoundedURLSessionTransport",
          "KeychainTranslationCredentialStore", "TranslationImageSupport", "TranslationModels",
          "TranslationStreamDecoder", "TranslationEndpointPolicy"].map { "Core/Translation/NativeEngine/Translation/\($0).swift" }
-      + ["Core/Translation/IPhoneOCRSettings.swift"]
+      + ["Core/Translation/IPhoneOCRSettings.swift", "Core/Translation/ReaderTranslationLanguageFilter.swift",
+         "Core/Translation/NativeEngine/Translation/AutomaticSourceLanguageDetector.swift"]
     let closureFiles = closure.map { root.appendingPathComponent("Aidoku/" + $0) }
     let allPipeline = pipelineFiles + hostFiles + closureFiles
     var pipelineHash = SHA256()
