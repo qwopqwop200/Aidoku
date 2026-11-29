@@ -15,6 +15,10 @@ enum TranslationPerformanceDiagnostics {
     static func clientPhaseCompleted(phase: String, segmentCount: Int, elapsedMilliseconds: Double) {}
     static func transportCompleted(segmentCount: Int, responseBytes: Int, statusCode: Int,
                                    metrics: TranslationHTTPTransportMetrics) {}
+    /// One stderr line per OpenRouter reply, so a run log can tally outcomes per upstream host.
+    static func providerReplied(provider: String, outcome: String, label: String?) {
+        FileHandle.standardError.write(Data("provider_reply provider=\(provider) outcome=\(outcome) page=\(label ?? "-")\n".utf8))
+    }
     static func elapsedMilliseconds(since uptime: TimeInterval) -> Double {
         max(0, (ProcessInfo.processInfo.systemUptime - uptime) * 1_000)
     }

@@ -556,13 +556,30 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         let expectedIDs = request.segments.map(\.id)
         let sfxSources = request.filtersSFX == true ? sources : nil
         let backgroundSources = request.filtersBackground == true ? sources : nil
-        let translations = try isEventStream
-            ? TranslationHTTPCodec.streamedChatTranslations(
-                from: body, expectedSegmentIDs: expectedIDs,
-                sfxSourceTexts: sfxSources, backgroundSourceTexts: backgroundSources)
-            : TranslationHTTPCodec.responseTranslations(
-                from: body, protocol: configuration.apiProtocol, expectedSegmentIDs: expectedIDs,
-                sfxSourceTexts: sfxSources, backgroundSourceTexts: backgroundSources)
+        // OpenRouter names the serving upstream host only in its generation record; failed replies are
+        // always attributed in the background, successful ones only when AIDOKU_LOG_SERVING_PROVIDER=1.
+        let generationID = TranslationHTTPCodec.isOpenRouter(configuration.baseURL)
+            ? sanitizedRequestID(response.value(forHTTPHeaderField: "x-generation-id")) : nil
+        let translations: [RemoteTranslatedSegment]
+        do {
+            translations = try isEventStream
+                ? TranslationHTTPCodec.streamedChatTranslations(
+                    from: body, expectedSegmentIDs: expectedIDs,
+                    sfxSourceTexts: sfxSources, backgroundSourceTexts: backgroundSources)
+                : TranslationHTTPCodec.responseTranslations(
+                    from: body, protocol: configuration.apiProtocol, expectedSegmentIDs: expectedIDs,
+                    sfxSourceTexts: sfxSources, backgroundSourceTexts: backgroundSources)
+        } catch let RemoteTranslationError.invalidResponse(reason) {
+            if let generationID {
+                let truncated = RemoteTranslationError.isTruncation(RemoteTranslationError.invalidResponse(reason))
+                ServingProviderLog.lookUp(generationID: generationID, endpoint: endpoint, apiKey: apiKey,
+                                          outcome: truncated ? "truncated" : "invalid")
+            }
+            throw RemoteTranslationError.invalidResponse(reason)
+        }
+        if let generationID, ProcessInfo.processInfo.environment["AIDOKU_LOG_SERVING_PROVIDER"] == "1" {
+            ServingProviderLog.lookUp(generationID: generationID, endpoint: endpoint, apiKey: apiKey, outcome: "ok")
+        }
         Self.recordPhase("parse", segmentCount: segmentCount, since: parseStartedAt)
         try Task.checkCancellation()
         return ExchangeResult(
@@ -678,5 +695,59 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
               value.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" })
         else { return nil }
         return value
+    }
+}
+
+/// Logs which upstream host OpenRouter used for a reply. The generation record appears seconds after
+/// the reply, so lookups run in the background; `drain` lets a batch run wait for them before exiting.
+enum ServingProviderLog {
+    private final class Pending: @unchecked Sendable {
+        let lock = NSLock()
+        var tasks: [UUID: Task<Void, Never>] = [:]
+    }
+    private static let pending = Pending()
+    /// Optional caller tag (the batch host sets the page ID) carried into the log line.
+    @TaskLocal static var label: String?
+
+    static func lookUp(generationID: String, endpoint: URL, apiKey: String, outcome: String) {
+        let key = UUID(), label = label
+        // Registered under the lock so the task's own removal can never run first.
+        pending.lock.lock()
+        defer { pending.lock.unlock() }
+        pending.tasks[key] = Task.detached(priority: .utility) {
+            let name = await servingProvider(generationID: generationID, endpoint: endpoint, apiKey: apiKey)
+            TranslationPerformanceDiagnostics.providerReplied(provider: name ?? "unknown", outcome: outcome, label: label)
+            pending.lock.lock()
+            pending.tasks.removeValue(forKey: key)
+            pending.lock.unlock()
+        }
+    }
+
+    static func drain() async {
+        pending.lock.lock()
+        let tasks = Array(pending.tasks.values)
+        pending.lock.unlock()
+        for task in tasks { await task.value }
+    }
+
+    /// The upstream host OpenRouter routed a generation to. Its record can take several seconds to
+    /// appear, so a 404 is retried for up to ~18 s; any other failure yields nil.
+    fileprivate static func servingProvider(generationID: String, endpoint: URL, apiKey: String) async -> String? {
+        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
+        components.path = "/api/v1/generation"
+        components.query = nil
+        components.queryItems = [URLQueryItem(name: "id", value: generationID)]
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        for attempt in 0..<12 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  let status = (response as? HTTPURLResponse)?.statusCode else { continue }
+            guard status == 200 else { if status == 404 { continue } else { return nil } }
+            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return TranslationHTTPCodec.plainProviderName((root?["data"] as? [String: Any])?["provider_name"])
+        }
+        return nil
     }
 }

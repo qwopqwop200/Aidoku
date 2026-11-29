@@ -1192,6 +1192,15 @@ struct PipelineStageTests {
             _ = try await PipelineTranslation.reply(request, client: stuck, configuration: configuration)
         }
         #expect(await stuck.seeds == [0, 1])
+        // Broken JSON is resampled the same way; HTTP failures are not.
+        let broken = TruncatedOnceClient(failures: 1, error: .invalidResponse("response body is not valid JSON"))
+        _ = try await PipelineTranslation.reply(request, client: broken, configuration: configuration)
+        #expect(await broken.seeds == [0, 1])
+        let http = TruncatedOnceClient(failures: 1, error: .httpStatus(503, requestID: nil))
+        await #expect(throws: RemoteTranslationError.self) {
+            _ = try await PipelineTranslation.reply(request, client: http, configuration: configuration)
+        }
+        #expect(await http.seeds == [0])
     }
 
     @Test func replayMatchesTextFirstThenContainedRegions() {
@@ -1287,11 +1296,15 @@ struct PipelineStageTests {
 
 private actor TruncatedOnceClient: RemoteTranslating {
     private let failures: Int
+    private let error: RemoteTranslationError
     private(set) var seeds: [Int] = []
-    init(failures: Int) { self.failures = failures }
+    init(failures: Int, error: RemoteTranslationError = .invalidResponse("the Responses API response is incomplete")) {
+        self.failures = failures
+        self.error = error
+    }
     func translate(_ request: RemoteTranslationRequest, configuration: RemoteTranslationConfiguration) async throws -> RemoteTranslationBatchResult {
         seeds.append(request.samplingSeed)
-        if seeds.count <= failures { throw RemoteTranslationError.invalidResponse("the Responses API response is incomplete") }
+        if seeds.count <= failures { throw error }
         return .init(translations: request.segments.map { .init(id: $0.id, text: "번역") }, source: .network, providerRequestID: nil)
     }
 }

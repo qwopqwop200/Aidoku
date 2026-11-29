@@ -40,7 +40,11 @@ struct PipelineHostReplay: Sendable {
 @available(macOS 15.0, *)
 enum PipelineMain {
     static func main() async {
-        do { exit(try await execute()) } catch {
+        do {
+            let status = try await execute()
+            await ServingProviderLog.drain()
+            exit(status)
+        } catch {
             FileHandle.standardError.write(Data("image-translation: \(error)\n".utf8))
             exit(2)
         }
@@ -319,7 +323,9 @@ enum PipelineMain {
                     pageHooks.checkpoints = stagesFrom.map { PipelineHostStages.load($0, pageID: item.id, resume: resume) }
                         ?? (saveStages ? PipelineCheckpoints() : nil)
                     pageHooks.capturesPaint = true
-                    let result = await TranslationPipeline.run(page, models: models, translate: translator(for: jpeg), hooks: pageHooks)
+                    let result = await ServingProviderLog.$label.withValue(item.id) {
+                        await TranslationPipeline.run(page, models: models, translate: translator(for: jpeg), hooks: pageHooks)
+                    }
                     var record = PageRecord(pageID: item.id, image: item.path, mode: mode.rawValue,
                         width: page.width, height: page.height, blocks: result.blocks, placed: result.placed,
                         paints: result.paints, timings: result.timings.stages, failure: result.failure,

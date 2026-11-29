@@ -14,6 +14,13 @@ extension RemoteTranslationError {
         guard case let RemoteTranslationError.invalidResponse(reason) = error else { return false }
         return reason.hasPrefix("the Responses API response is incomplete") || reason.hasPrefix("the chat completion was truncated")
     }
+
+    /// A reply the provider sent but that cannot be used as-is (cut off, broken JSON, wrong schema):
+    /// another sample can fix it, unlike HTTP, transport or credential failures.
+    static func isUnusableReply(_ error: Error) -> Bool {
+        if case RemoteTranslationError.invalidResponse = error { return true }
+        return false
+    }
 }
 
 enum RemoteTranslationError: Error, Equatable, LocalizedError, Sendable {

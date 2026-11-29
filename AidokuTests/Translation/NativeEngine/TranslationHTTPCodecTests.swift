@@ -55,6 +55,35 @@ struct TranslationHTTPCodecTests {
         #expect((data["segments"] as? [[String: Any]])?.first?["source"] as? String == source)
     }
 
+    @Test(arguments: [RemoteTranslationProtocol.responses, .chatCompletions])
+    func openRouterPinsOnlyListedModelsToTheirHost(_ proto: RemoteTranslationProtocol) throws {
+        let request = RemoteTranslationRequest(sourceLanguage: "ja", targetLanguage: "ko", sourceText: "SAMPLE")
+        func provider(_ baseURL: String, model: String = "google/gemma-4-26b-a4b-it") throws -> Any? {
+            let configuration = RemoteTranslationConfiguration(provider: .custom, apiProtocol: proto,
+                baseURL: baseURL, model: model, credentialAccount: "test")
+            let body = try TranslationHTTPCodec.requestBody(configuration: configuration, request: request)
+            return try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])["provider"]
+        }
+        let pinned = try #require(try provider("https://openrouter.ai/api/v1") as? [String: Any])
+        #expect(pinned["order"] as? [String] == ["primeintellect"])
+        #expect(pinned["allow_fallbacks"] as? Bool == false)
+        #expect(pinned["quantizations"] == nil)
+        #expect(try provider("https://openrouter.ai/api/v1", model: "other/model") == nil)
+        #expect(try provider("https://test.invalid/v1") == nil)
+        #expect(try provider("https://openrouter.ai.example/v1") == nil)
+        let overridden = try #require(TranslationHTTPCodec.openRouterRouting(model: "other/model", override: "venice"))
+        #expect(overridden["order"] as? [String] == ["venice"])
+    }
+
+    @Test func providerNamesAreLoggedOnlyWhenShortAndPlain() {
+        #expect(TranslationHTTPCodec.plainProviderName("DeepInfra") == "DeepInfra")
+        #expect(TranslationHTTPCodec.plainProviderName("Google AI Studio") == "Google AI Studio")
+        #expect(TranslationHTTPCodec.plainProviderName("a\nb") == nil)
+        #expect(TranslationHTTPCodec.plainProviderName(String(repeating: "x", count: 41)) == nil)
+        #expect(TranslationHTTPCodec.plainProviderName(3) == nil)
+        #expect(TranslationHTTPCodec.plainProviderName(nil) == nil)
+    }
+
     @Test func pageLetteringPolicyInvalidatesOnlyPageTranslations() throws {
         let config = RemoteTranslationConfiguration.openAI(model: "test")
         for page in [true, false] {

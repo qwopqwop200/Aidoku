@@ -46,6 +46,10 @@ enum TranslationPerformanceDiagnostics {
         logger.notice("transport_complete segments=\(segmentCount, privacy: .public) response_bytes=\(responseBytes, privacy: .public) status_code=\(statusCode, privacy: .public) status_class=\(statusClass, privacy: .public) response_headers_ms=\(metrics.responseHeadersMilliseconds ?? -1, format: .fixed(precision: 1), privacy: .public) first_body_byte_ms=\(metrics.firstBodyByteMilliseconds ?? -1, format: .fixed(precision: 1), privacy: .public) body_ms=\(metrics.bodyMilliseconds ?? -1, format: .fixed(precision: 1), privacy: .public) total_ms=\(metrics.totalMilliseconds ?? -1, format: .fixed(precision: 1), privacy: .public)")
     }
 
+    static func providerReplied(provider: String, outcome: String, label: String?) {
+        logger.notice("provider_reply provider=\(provider, privacy: .public) outcome=\(outcome, privacy: .public)")
+    }
+
     static func batchGroupCompleted(
         batchCount: Int, totalSegments: Int, sourceBytes: Int, elapsedMilliseconds: Double, combinedSource: TranslationResultSource
     ) {
@@ -466,9 +470,9 @@ actor TranslationService {
                     ReaderTranslationDiagnostics.record("api_invalid_response", count: attempt,
                                                         code: knownReasons.firstIndex(where: { reason.hasPrefix($0) }).map { $0 + 1 } ?? 0)
                 }
-                // A page answer cut off at the output cap is a sampling loop, not a format
-                // error: try once more with another seed.
-                if request.translatesPageLettering == true, seed == 0, RemoteTranslationError.isTruncation(error) {
+                // A page answer cut off at the output cap (a sampling loop) or otherwise unusable
+                // gets one more call with another seed.
+                if request.translatesPageLettering == true, seed == 0, RemoteTranslationError.isUnusableReply(error) {
                     ReaderTranslationDiagnostics.record("api_truncation_retry", count: attempt)
                     try Task.checkCancellation()
                     seed = 1

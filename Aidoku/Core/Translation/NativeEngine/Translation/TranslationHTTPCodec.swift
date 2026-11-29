@@ -246,10 +246,39 @@ enum TranslationHTTPCodec {
             root = chatRoot
         }
 
-        guard JSONSerialization.isValidJSONObject(root) else {
+        var body = root
+        if isOpenRouter(configuration.baseURL), let routing = openRouterRouting(model: configuration.model) {
+            body["provider"] = routing
+        }
+        guard JSONSerialization.isValidJSONObject(body) else {
             throw RemoteTranslationError.invalidRequest("translation payload cannot be represented as JSON")
         }
-        return try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])
+        return try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
+    /// Upstream hosts pinned per model. In an 830-page live run of gemma-4-26b, CoreWeave replies looped to
+    /// the token cap while PrimeIntellect never truncated, so that model goes to PrimeIntellect only.
+    static let openRouterPinnedProviders = ["google/gemma-4-26b-a4b-it": "primeintellect"]
+
+    /// OpenRouter `provider` routing for a pinned model (no fallback away from the pinned host), else nil.
+    /// AIDOKU_OPENROUTER_PROVIDER (a provider slug) overrides the pin for comparison runs.
+    static func openRouterRouting(model: String,
+                                  override: String? = ProcessInfo.processInfo.environment["AIDOKU_OPENROUTER_PROVIDER"]) -> [String: Any]? {
+        let pinned = override.flatMap { $0.isEmpty ? nil : $0 } ?? openRouterPinnedProviders[model]
+        return pinned.map { ["order": [$0], "allow_fallbacks": false] }
+    }
+
+    /// A provider name safe to log: a short plain string such as "DeepInfra", else nil.
+    static func plainProviderName(_ value: Any?) -> String? {
+        guard let name = value as? String, !name.isEmpty, name.count <= 40,
+              name.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || " _-.".unicodeScalars.contains($0) })
+        else { return nil }
+        return name
+    }
+
+    static func isOpenRouter(_ baseURL: String) -> Bool {
+        guard let host = URL(string: baseURL)?.host?.lowercased() else { return false }
+        return host == "openrouter.ai" || host.hasSuffix(".openrouter.ai")
     }
 
     /// A JSON string with at least one character. Control characters must be

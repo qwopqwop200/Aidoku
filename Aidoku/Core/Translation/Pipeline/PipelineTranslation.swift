@@ -56,13 +56,13 @@ enum PipelineTranslation {
         return apply(blocks, targetLanguage: targetLanguage) { block in texts[segmentID(block)] }
     }
 
-    /// A page answer cut off at the output cap is a sampling loop: one more call with another seed
-    /// (the same seed can repeat the loop).
+    /// A page answer that is cut off at the output cap (a sampling loop) or otherwise unusable (broken
+    /// JSON, wrong schema) gets one more call with another seed; the same seed can repeat the fault.
     static func reply(_ request: RemoteTranslationRequest, client: any RemoteTranslating,
                       configuration: RemoteTranslationConfiguration) async throws -> [RemoteTranslatedSegment] {
         do {
             return try await client.translate(request, configuration: configuration).translations
-        } catch where RemoteTranslationError.isTruncation(error) && request.samplingSeed == 0 {
+        } catch where RemoteTranslationError.isUnusableReply(error) && request.samplingSeed == 0 {
             try Task.checkCancellation()
             var retry = request
             retry.samplingSeed = 1
