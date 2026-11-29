@@ -1178,6 +1178,22 @@ struct PipelineStageTests {
         #expect(outside == 0)
     }
 
+    @Test func truncatedPageReplyRetriesOnceWithAnotherSeed() async throws {
+        let configuration = RemoteTranslationConfiguration(provider: .custom, apiProtocol: .responses,
+            baseURL: "https://llm.example/v1", model: "test", credentialAccount: "test", reasoningEffort: .none)
+        let request = RemoteTranslationRequest(sourceLanguage: "ja", targetLanguage: "ko", sourceText: "原文")
+        let client = TruncatedOnceClient(failures: 1)
+        let reply = try await PipelineTranslation.reply(request, client: client, configuration: configuration)
+        #expect(reply.count == 1)
+        #expect(await client.seeds == [0, 1])
+        // A second cut-off answer is not retried again.
+        let stuck = TruncatedOnceClient(failures: 2)
+        await #expect(throws: RemoteTranslationError.self) {
+            _ = try await PipelineTranslation.reply(request, client: stuck, configuration: configuration)
+        }
+        #expect(await stuck.seeds == [0, 1])
+    }
+
     @Test func replayMatchesTextFirstThenContainedRegions() {
         func block(_ id: Int, _ text: String, _ rect: CGRect) -> PipelineBlock {
             PipelineBlock(id: id, lines: [], bounds: rect, polygon: [], vertical: true, readingOrder: id, sourceText: text)
@@ -1266,5 +1282,16 @@ struct PipelineStageTests {
         try await settle(pool) { resident, loading in resident == 2 && loading == 0 }
         #expect(await pool.resident == 2)
         await pool.release(held)
+    }
+}
+
+private actor TruncatedOnceClient: RemoteTranslating {
+    private let failures: Int
+    private(set) var seeds: [Int] = []
+    init(failures: Int) { self.failures = failures }
+    func translate(_ request: RemoteTranslationRequest, configuration: RemoteTranslationConfiguration) async throws -> RemoteTranslationBatchResult {
+        seeds.append(request.samplingSeed)
+        if seeds.count <= failures { throw RemoteTranslationError.invalidResponse("the Responses API response is incomplete") }
+        return .init(translations: request.segments.map { .init(id: $0.id, text: "번역") }, source: .network, providerRequestID: nil)
     }
 }

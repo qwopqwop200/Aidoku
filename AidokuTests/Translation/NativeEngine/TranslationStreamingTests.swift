@@ -115,7 +115,7 @@ private actor ScriptedStreamingTransport: TranslationHTTPTransport {
         kinds.append(compact ? .compact : .standard)
         let payload = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
         let segments = try #require(payload["segments"] as? [[String: Any]])
-        let items = segments.map { "{\"id\":\"\($0["id"] as! String)\",\"text\":\"ko:\($0["text"] as! String)\"}" }
+        let items = segments.map { "{\"id\":\"\($0["id"] as! String)\",\"text\":\"ko:\($0["source"] as! String)\"}" }
         let content = "{\"translations\":[" + items.joined(separator: ",") + "]}"
         if compact, mode == .rejectCompact {
             return TranslationHTTPResponse(data: Data("{\"error\":{\"message\":\"bad\"}}".utf8),

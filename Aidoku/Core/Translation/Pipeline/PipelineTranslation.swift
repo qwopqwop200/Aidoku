@@ -49,11 +49,25 @@ enum PipelineTranslation {
         try await withThrowingTaskGroup(of: [RemoteTranslatedSegment].self) { group in
             for request in requests(for: blocks, pageSize: pageSize, sourceLanguage: sourceLanguage,
                                     targetLanguage: targetLanguage, imageJPEG: imageJPEG) {
-                group.addTask { try await client.translate(request, configuration: configuration).translations }
+                group.addTask { try await reply(request, client: client, configuration: configuration) }
             }
             for try await result in group { for segment in result { texts[segment.id] = segment } }
         }
         return apply(blocks, targetLanguage: targetLanguage) { block in texts[segmentID(block)] }
+    }
+
+    /// A page answer cut off at the output cap is a sampling loop: one more call with another seed
+    /// (the same seed can repeat the loop).
+    static func reply(_ request: RemoteTranslationRequest, client: any RemoteTranslating,
+                      configuration: RemoteTranslationConfiguration) async throws -> [RemoteTranslatedSegment] {
+        do {
+            return try await client.translate(request, configuration: configuration).translations
+        } catch where RemoteTranslationError.isTruncation(error) && request.samplingSeed == 0 {
+            try Task.checkCancellation()
+            var retry = request
+            retry.samplingSeed = 1
+            return try await client.translate(retry, configuration: configuration).translations
+        }
     }
 
     static func apply(_ blocks: [PipelineBlock], targetLanguage: String = "ko",

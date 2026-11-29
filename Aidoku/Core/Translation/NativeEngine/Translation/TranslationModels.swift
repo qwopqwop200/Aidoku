@@ -8,6 +8,14 @@ private func isASCIIAlphaNumeric(_ scalar: Unicode.Scalar) -> Bool {
     }
 }
 
+extension RemoteTranslationError {
+    /// A reply cut off at the output cap (a page answer stuck in a sampling loop).
+    static func isTruncation(_ error: Error) -> Bool {
+        guard case let RemoteTranslationError.invalidResponse(reason) = error else { return false }
+        return reason == "the Responses API response is incomplete" || reason == "the chat completion was truncated"
+    }
+}
+
 enum RemoteTranslationError: Error, Equatable, LocalizedError, Sendable {
     case invalidConfiguration(String)
     case invalidRequest(String)

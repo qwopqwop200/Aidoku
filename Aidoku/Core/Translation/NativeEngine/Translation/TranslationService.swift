@@ -415,10 +415,6 @@ actor TranslationService {
                                         networkTask: networkTask, priorities: priorities, waiters: [waiterID: continuation])
     }
 
-    static func isTruncation(_ error: Error) -> Bool {
-        guard case let RemoteTranslationError.invalidResponse(reason) = error else { return false }
-        return reason == "the Responses API response is incomplete" || reason == "the chat completion was truncated"
-    }
 
     private static func requestProvider(
         client: RemoteTranslating, request: RemoteTranslationRequest, configuration: RemoteTranslationConfiguration,
@@ -472,7 +468,7 @@ actor TranslationService {
                 }
                 // A page answer cut off at the output cap is a sampling loop, not a format
                 // error: try once more with another seed.
-                if request.translatesPageLettering == true, seed == 0, Self.isTruncation(error) {
+                if request.translatesPageLettering == true, seed == 0, RemoteTranslationError.isTruncation(error) {
                     ReaderTranslationDiagnostics.record("api_truncation_retry", count: attempt)
                     try Task.checkCancellation()
                     seed = 1

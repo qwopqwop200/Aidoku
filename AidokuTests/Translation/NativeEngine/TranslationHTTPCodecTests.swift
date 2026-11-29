@@ -52,7 +52,7 @@ struct TranslationHTTPCodecTests {
         let part = try #require((input.first?["content"] as? [[String: Any]])?.first)
         let text = try #require(part["text"] as? String)
         let data = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
-        #expect((data["segments"] as? [[String: Any]])?.first?["text"] as? String == source)
+        #expect((data["segments"] as? [[String: Any]])?.first?["source"] as? String == source)
     }
 
     @Test func pageLetteringPolicyInvalidatesOnlyPageTranslations() throws {
@@ -357,7 +357,7 @@ private enum TranslationWireContractChecks {
                         : "You translate short manga metadata into \(targetName). Segments can be in any language; judge each on its own."
                     try check(prompt.hasPrefix(sourceRule + "\n"),
                               "Wrong translation direction: \(source)/\(target)")
-                    try check(prompt.contains("Translate every ID fully into \(targetName)") &&
+                    try check(prompt.contains("text is source translated fully into \(targetName)") &&
                               !prompt.contains("into target_language"), "Output language is not explicit")
                     let text = parts.first { $0["text"] is String }!["text"] as! String
                     let payload = try JSONSerialization.jsonObject(with: Data(text.utf8)) as! [String: Any]
@@ -412,7 +412,7 @@ private enum TranslationWireContractChecks {
     }
 
     private static func orderedEnvelope(_ item: [String: Any]) throws -> String {
-        let fields = try ["id", "is_sfx", "text_role", "editorial_role", "text", "extra"].compactMap { key -> String? in
+        let fields = try ["id", "is_sfx", "editorial_role", "text", "type", "extra"].compactMap { key -> String? in
             guard let value = item[key] else { return nil }
             return try json(key) + ":" + json(value)
         }
@@ -480,7 +480,7 @@ private enum TranslationWireContractChecks {
                             configuration: config(proto), request: request, chatOptions: .init(compactStructuredOutput: true))) as! [String: Any]
                         let pattern = (compact["structured_outputs"] as! [String: Any])["regex"] as! String
                         let regex = try NSRegularExpression(pattern: "\\A(?:" + pattern + ")\\z")
-                        let keys = Set(["id", "text"] + (sfx || background ? ["text_role"] : []))
+                        let keys = Set(["id", "text"] + (sfx || background ? ["type"] : []))
                         for branch in branches(schema) {
                             try check(branch["type"] as? String == "object", "anyOf branch is not a full object")
                             try check(Set(branch["required"] as? [String] ?? []) == keys, "Wrong required item fields")
@@ -534,8 +534,8 @@ private enum TranslationWireContractChecks {
                                 try check(accepted && final.count == 1, "Final parser mismatch: \(text)")
                                 buffered = final.first
                                 try check(final[0].text == item["text"] as? String, "Role-based source copying")
-                                try check(final[0].isSFX == (item["text_role"] as? String).map { $0 == "sfx" }, "Wrong derived SFX classification")
-                                try check(final[0].textRole?.rawValue == item["text_role"] as? String, "Lost text role")
+                                try check(final[0].isSFX == (item["type"] as? String).map { $0 == "sfx" }, "Wrong derived SFX classification")
+                                try check(final[0].textRole?.rawValue == item["type"] as? String, "Lost text role")
                             } catch RemoteTranslationError.invalidResponse {
                                 try check(!accepted, "Final rejected valid classification: \(text)")
                             }
@@ -553,11 +553,11 @@ private enum TranslationWireContractChecks {
 
                         for role in sfx || background ? roles : [""] {
                             var item: [String: Any] = ["id": "one", "text": "번역문"]
-                            if sfx || background { item["text_role"] = role }
+                            if sfx || background { item["type"] = role }
                             try verify(item, accepted: true)
                         }
                         var valid: [String: Any] = ["id": "one", "text": "따옴표 \" / 줄\n이모지 😀"]
-                        if sfx || background { valid["text_role"] = "dialogue" }
+                        if sfx || background { valid["type"] = "dialogue" }
                         try verify(valid, accepted: true)
                         for key in keys {
                             var missing = valid
@@ -569,7 +569,7 @@ private enum TranslationWireContractChecks {
                         }
                         for (key, value) in [("id", "foreign" as Any), ("extra", true as Any), ("text", "" as Any),
                                              ("is_sfx", false as Any), ("is_sfx", true as Any),
-                                             ("text_role", "invented" as Any), ("text_role", "unknown" as Any), ("text_role", "work_title" as Any),
+                                             ("type", "invented" as Any), ("type", "unknown" as Any), ("type", "work_title" as Any),
                                              ("editorial_role", "none" as Any), ("editorial_role", "work_title" as Any)] {
                             var invalid = valid
                             invalid[key] = value
@@ -611,7 +611,7 @@ private enum TranslationWireContractChecks {
                 let sent = payload["segments"] as! [[String: Any]]
                 try check(sent.count == 4, "Segments lost")
                 for (index, segment) in sent.enumerated() {
-                    try check(Set(segment.keys) == ["id", "text", "box_2d"], "Unexpected segment fields")
+                    try check(Set(segment.keys) == ["id", "source", "box_2d"], "Unexpected segment fields")
                     try check(segment["box_2d"] as? [Int] == [200, 100 + 200 * index, 300, 130 + 200 * index],
                               "Source box_2d lost")
                 }
