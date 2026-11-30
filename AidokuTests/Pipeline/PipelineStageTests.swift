@@ -888,19 +888,24 @@ struct PipelineStageTests {
     @Test func alignedStartsShareTheMedianCentredTop() {
         let sources = [CGRect(x: 0, y: 100, width: 100, height: 200), CGRect(x: 150, y: 110, width: 100, height: 100),
                        CGRect(x: 300, y: 105, width: 100, height: 300), CGRect(x: 900, y: 100, width: 100, height: 100)]
-        func alignedTops(tilting tilted: Int? = nil) -> [CGFloat] {
+        func alignedTops(tilting tilted: Int? = nil, cohorts: [[Int]] = []) -> [CGFloat] {
             var placed = sources.enumerated().map { index, rect in
                 PipelinePlacedText(blockID: index, frame: CGRect(x: rect.minX, y: rect.minY + CGFloat(index) * 7, width: 100, height: 60),
                                    fontPixels: 40, vertical: false, lines: ["가"], angle: index == tilted ? 0.1 : nil)
             }
             PipelineLayout.alignStarts(&placed, sources.enumerated().map { placedBlock($0.offset, $0.element, "가") },
-                                       sources: [40, 40, 40, 40], page: CGRect(x: 0, y: 0, width: 1000, height: 1000))
+                                       sources: [40, 40, 40, 40], page: CGRect(x: 0, y: 0, width: 1000, height: 1000),
+                                       cohorts: cohorts)
             return placed.map(\.frame.minY)
         }
         // Median of the centred tops 170, 130 and 225; the block 12.5 em away keeps its frame.
         #expect(alignedTops() == [170, 170, 170, 121])
         // A tilted member keeps its frame; the upright rest still share one top.
         #expect(alignedTops(tilting: 1) == [197.5, 117, 197.5, 121])
+        // One size family links the far block too (legacy size clusters): median of 170, 130, 225 and 120.
+        #expect(alignedTops(cohorts: [[0, 1, 2, 3]]) == [150, 150, 150, 150])
+        // A family of other members does not.
+        #expect(alignedTops(cohorts: [[1, 2]]) == [170, 170, 170, 121])
     }
 
     @Test func rotationFollowsTiltedLineQuads() {

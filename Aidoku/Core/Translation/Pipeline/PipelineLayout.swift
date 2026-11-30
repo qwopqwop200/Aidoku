@@ -99,7 +99,7 @@ enum PipelineLayout {
                     let others = frames.enumerated().compactMap { $0.offset != index ? $0.element : nil }
                     for context in [Array(frames[..<index]), others] {
                         let result = placeBlock(paintable[index], text: texts[index], page: page, obstacles: obstacles(index, context),
-                                                placedFrames: context, source: plan.sources[index], cap: size)
+                                                placedFrames: context, source: plan.sources[index], cap: plan.caps[index], limit: size)
                         if result.fontPixels <= placed[index].fontPixels, !intersectsAny(result.bounds, others) {
                             placed[index] = result
                             frames[index] = result.bounds
@@ -109,7 +109,7 @@ enum PipelineLayout {
                 }
             }
         }
-        alignStarts(&placed, paintable, sources: plan.sources, page: page)
+        alignStarts(&placed, paintable, sources: plan.sources, page: page, cohorts: plan.cohorts)
         // One alignment per cohort: the majority of its horizontal members (narration left, else centre).
         for cohort in plan.cohorts {
             let members = cohort.filter { !placed[$0].vertical }
@@ -121,16 +121,22 @@ enum PipelineLayout {
         return placed
     }
 
-    /// Shared start lines: chained upright blocks of one orientation and panel (tops within 0.75 em,
-    /// under 5 em apart) share the median centred start on their least-spread axis, clamped to every
-    /// member's balloon (else panel); a member that collides there keeps its frame.
-    static func alignStarts(_ placed: inout [PipelinePlacedText], _ blocks: [PipelineBlock], sources: [CGFloat], page: CGRect) {
+    /// Shared start lines: chained upright blocks of one orientation and panel (tops within 0.75 em, and
+    /// one size family (`cohorts`) or under 5 em apart) share the median centred start on their least-spread
+    /// axis, clamped to every member's balloon (else panel); a member that collides there keeps its frame.
+    /// The family link follows the legacy size clusters, which align a row of one size across a panel.
+    static func alignStarts(_ placed: inout [PipelinePlacedText], _ blocks: [PipelineBlock], sources: [CGFloat], page: CGRect,
+                            cohorts: [[Int]] = []) {
         var parent = Array(blocks.indices)
+        var family = [Int: Int]()
+        for (number, cohort) in cohorts.enumerated() { for index in cohort { family[index] = number } }
         func root(_ index: Int) -> Int { parent[index] == index ? index : root(parent[index]) }
         for a in blocks.indices {
             for b in blocks.indices where b > a && blocks[a].vertical == blocks[b].vertical && blocks[a].panel == blocks[b].panel {
                 let one = blocks[a].bounds, two = blocks[b].bounds, em = min(sources[a], sources[b])
-                if abs(one.minY - two.minY) <= 0.75 * em, max(one.minX, two.minX) - min(one.maxX, two.maxX) < 5 * em {
+                let sameFamily = family[a] != nil && family[a] == family[b]
+                if abs(one.minY - two.minY) <= 0.75 * em,
+                   sameFamily || max(one.minX, two.minX) - min(one.maxX, two.maxX) < 5 * em {
                     parent[root(b)] = root(a)
                 }
             }
@@ -641,7 +647,11 @@ enum PipelineLayout {
     }
 
     private static func placeBlock(_ block: PipelineBlock, text: MeasuredText, page: CGRect, obstacles: [CGRect],
-                                   placedFrames: [CGRect], source: CGFloat, cap: CGFloat) -> PipelinePlacedText {
+                                   placedFrames: [CGRect], source: CGFloat, cap: CGFloat,
+                                   limit: CGFloat? = nil) -> PipelinePlacedText {
+        // `cap` sets the box rules (stroke, tall-paragraph width); `limit` only lowers the largest size,
+        // so a family re-fit below the cap keeps the box its first fit had.
+        let maximum = min(cap, limit ?? cap)
         let target = targetBox(block, page: page, source: source, obstacles: obstacles)
 
         func strokeInset(_ size: CGFloat) -> CGFloat { strokeWidth(for: block, fontPixels: size) }
@@ -666,17 +676,19 @@ enum PipelineLayout {
                 inner.width = min(inner.width, max(block.bounds.width * PipelineTuning.current.layoutTallWidth, cap * 3.5,
                                                    text.widestWord * cap / referenceSize))
             }
-            guard var horizontal = largestFit(text, box: inner, vertical: false, minimum: floorPixels, maximum: cap) else {
+            guard var horizontal = largestFit(text, box: inner, vertical: false, minimum: floorPixels, maximum: maximum) else {
                 return verticalOption(in: inner, horizontal: nil, text: text)
             }
-            // Prefer whole words unless that costs much more than splitting.
+            // Prefer whole words unless that costs much more than splitting. Judged at the cap's fit, so a
+            // lower `limit` makes the same choice as the first fit (a family re-fit never shrinks further).
             let widest = text.widestWord
-            if widest > 0, horizontal.lines.count > 1 {
+            let free = maximum < cap ? largestFit(text, box: inner, vertical: false, minimum: floorPixels, maximum: cap) ?? horizontal : horizontal
+            if widest > 0, free.lines.count > 1 {
                 let whole = inner.width * widthSlack * referenceSize / widest
-                if whole < horizontal.size, whole >= max(floorPixels, horizontal.size * wholeWordRatio),
-                   let unsplit = largestFit(text, box: inner, vertical: false, minimum: floorPixels, maximum: whole) {
+                if whole < free.size, whole >= max(floorPixels, free.size * wholeWordRatio),
+                   let unsplit = largestFit(text, box: inner, vertical: false, minimum: floorPixels, maximum: min(whole, maximum)) {
                     horizontal = unsplit
-                } else if whole < horizontal.size, whole / condenseScale >= max(floorPixels, horizontal.size * wholeWordRatio) {
+                } else if whole < free.size, whole / condenseScale >= max(floorPixels, free.size * wholeWordRatio) {
                     // Before splitting: the same words narrowed.
                     let narrow = text.condensed(by: condenseScale)
                     if var unsplit = largestFit(narrow, box: inner, vertical: false, minimum: floorPixels,
@@ -694,7 +706,7 @@ enum PipelineLayout {
             guard block.vertical, inner.height >= inner.width * 1.5 else { return nil }
             let stacked = horizontal.map(isStacked) ?? false
             guard stacked || (inner.height >= inner.width * 3 && text.characterCount <= 24) else { return nil }
-            guard let vertical = largestFit(text, box: inner, vertical: true, minimum: floorPixels, maximum: cap) else {
+            guard let vertical = largestFit(text, box: inner, vertical: true, minimum: floorPixels, maximum: maximum) else {
                 return nil
             }
             if let horizontal {
@@ -750,7 +762,7 @@ enum PipelineLayout {
             let rescue = PipelineTuning.current.layoutSpanWhole
             var unsplit = false
             if rescue > 0, fitted.split,
-               NativeTranslationFontFitSearch.largestFitting(minimum: fitted.size * rescue, maximum: cap, fits: {
+               NativeTranslationFontFitSearch.largestFitting(minimum: fitted.size * rescue, maximum: maximum, fits: {
                    spanFit(active, size: $0, rows: rows, centreY: anchor.y, stroke: strokeInset($0), whole: true) != nil
                }) != nil {
                 unsplit = true
@@ -758,7 +770,7 @@ enum PipelineLayout {
             func probe(_ size: CGFloat) -> (fit: Fit, top: CGFloat)? {
                 spanFit(active, size: size, rows: rows, centreY: anchor.y, stroke: strokeInset(size), whole: whole || unsplit)
             }
-            if let size = NativeTranslationFontFitSearch.largestFitting(minimum: fitted.size * (unsplit ? rescue : 1.03), maximum: cap,
+            if let size = NativeTranslationFontFitSearch.largestFitting(minimum: fitted.size * (unsplit ? rescue : 1.03), maximum: maximum,
                                                                          fits: { probe($0) != nil }),
                let found = probe(size) {
                 let stroke = strokeInset(size)

@@ -35,7 +35,7 @@ DEFAULTS = dict(layoutTextFloor=0.25, layoutSFXFloor=0.20, layoutFrameFloor=0.50
                 interiorHorizontalReach=8, interiorVerticalReach=3, interiorFrameScore=0.7,
                 maskThreshold=0.15, maskDilation=2, lineEndExtension=0.5, lineEndMargin=0.35, fontLevel=0.02845,
                 layoutBalloonInset=0.02, layoutBalloonCap=1.05, layoutWholeWordRatio=0.8, layoutTallWidth=1.7, layoutPageScale=0.0,
-                layoutFamilyShare=0.7, layoutSpanWhole=0.9)
+                layoutFamilyShare=1.0, layoutSpanWhole=0.9)
 # knob: (step, lower, upper, kind). Order = pipeline order, so later knobs are fitted on top of earlier ones.
 # kind 'render' = decided on compare.py + merge GT; 'mask' = mscore (S6 vs GT glyphs) with render as guard;
 # 'font' = S8 source font px vs GT font-size classes with render as guard.

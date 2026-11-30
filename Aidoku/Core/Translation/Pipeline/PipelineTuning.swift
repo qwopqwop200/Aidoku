@@ -59,7 +59,8 @@ struct PipelineTuning: Equatable, Sendable {
     /// S9 cohorts: 1 = every family takes the page's smallest family step, 0 = each family keeps its own.
     var layoutPageScale = 0.0
     /// S9 cohorts: share of a family's members that must reach the family step; the tightest rest keep their own fit.
-    var layoutFamilyShare = 0.7
+    /// 1 = the whole family takes the step its tightest member fits (one size per family).
+    var layoutFamilyShare = 1.0
     /// S9: a fit that cuts a word is replaced by a whole-word fit along the balloon's row spans at no less than
     /// this share of its size (0 = off).
     var layoutSpanWhole: CGFloat = 0.9
