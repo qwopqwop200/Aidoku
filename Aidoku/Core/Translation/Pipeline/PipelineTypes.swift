@@ -29,7 +29,9 @@ struct PipelineLine: Sendable, Codable, Equatable {
 }
 
 enum PipelineLayoutKind: String, Sendable, Codable {
-    case text, sfx, balloon, frame, other
+    /// `weakBalloon`: a balloon scored below `balloonFloor` (down to `PipelineRFDETRModel.weakBalloonFloor`), read
+    /// only by the S4b gate; every other stage matches `.balloon` and so never sees it.
+    case text, sfx, balloon, frame, other, weakBalloon
 }
 
 /// A layout region from the RF-DETR detector, in page pixels.
@@ -81,6 +83,10 @@ struct PipelineBlock: Sendable, Codable, Equatable {
     var style: PipelineStyle?
     /// `bounds` over the members' pre-refine polygons (`PipelineLine.measure`), when any moved: S8 font sizing.
     var measureBounds: CGRect? = nil
+    /// The balloon (or narration box) holding the block, nil outside one: the RF-DETR balloon from S4, then the
+    /// S4b gate's call with the side model's interior when that model runs. `balloon` is instead the lettering
+    /// box every block gets, text outside balloons included.
+    var detectedBalloon: CGRect? = nil
 }
 
 /// Symmetric clean spans about `centre` (page x) for rows `top + i * step` (page px).
@@ -111,8 +117,6 @@ struct PipelinePlacedText: Sendable, Codable, Equatable {
     var lines: [String]
     /// Source tilt in radians (clockwise, about the frame centre) of the unrotated `frame`; nil when upright.
     var angle: CGFloat?
-    /// Horizontal scale of every line about the frame centre (0.9 condense); nil when 1.
-    var condense: CGFloat?
     /// Line alignment chosen by the size cohort's majority (true = left); nil = by role.
     var leading: Bool?
 
@@ -137,6 +141,8 @@ struct PipelinePaintRecord: Sendable, Codable, Equatable {
     var fill: PipelineRGB
     var stroke: PipelineRGB?
     var strokeWidth: CGFloat
+    /// The restored background sampled under the frame, which the legibility rule judged against.
+    var background: PipelineRGB? = nil
 }
 
 struct PipelinePageResult: Sendable {

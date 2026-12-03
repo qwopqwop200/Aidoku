@@ -14,7 +14,7 @@ enum PipelineRemovalMask {
     /// Line boxes grown along their axis by this many thicknesses are also searched (detection often
     /// stops short of a column's last glyph); `PipelineLineEnds` first moves box ends it predicts lie further out.
     static var lineEndExtension: Double { PipelineTuning.current.lineEndExtension }
-    /// Glyph probability cut (fit by 3-fold CV on the train folds).
+    /// Glyph probability cut and output dilation (`PipelineTuning`, fit on the train folds).
     static var threshold: Float { PipelineTuning.current.maskThreshold }
     static var outputDilation: Int { PipelineTuning.current.maskDilation }
     static let gateScale = 0.25
@@ -22,22 +22,26 @@ enum PipelineRemovalMask {
 
     /// Without `net` (the model failed to load) every block erases its dilated line polygons.
     static func build(_ page: PipelinePage, blocks: [PipelineBlock], layout: [PipelineLayoutRegion],
-                      net: PipelineMaskNet? = PipelineMaskNet.bundled) -> [UInt8] {
+                      net: PipelineMaskNet? = PipelineMaskNet.bundled, probability: (([UInt16]) -> Void)? = nil) -> [UInt8] {
         let width = page.width, height = page.height
         guard width > 0, height > 0 else { return [] }
         // Beyond the shared raster limit nothing is erased (a multi-GB RGBA copy).
         guard width * height <= maximumPagePixels, let rgba = rgbaBytes(page.image) else {
             return [UInt8](repeating: 0, count: width * height)
         }
-        return build(rgba: rgba, width: width, height: height, blocks: blocks, layout: layout, net: net)
+        return build(rgba: rgba, width: width, height: height, blocks: blocks, layout: layout, net: net,
+                     probability: probability)
     }
 
     /// Largest page (pixels) converted to RGBA for the mask (same as `PipelinePageRaster`'s 16384 x 16384).
     static let maximumPagePixels = 16_384 * 16_384
 
     /// `build(_:blocks:layout:)` from RGBA8 bytes (alpha ignored).
+    /// `probability` (host scoring only) receives the page's gated glyph probability before the threshold and
+    /// dilation (65535 = 1; fallback blocks their undilated polygons at 65535), so any threshold and square
+    /// dilation can be scored offline: dilating then thresholding the maximum equals thresholding then dilating.
     static func build(rgba: [UInt8], width: Int, height: Int, blocks: [PipelineBlock], layout: [PipelineLayoutRegion],
-                      net: PipelineMaskNet? = PipelineMaskNet.bundled) -> [UInt8] {
+                      net: PipelineMaskNet? = PipelineMaskNet.bundled, probability: (([UInt16]) -> Void)? = nil) -> [UInt8] {
         guard width > 0, height > 0 else { return [] }
         var mask = [UInt8](repeating: 0, count: width * height)
         guard rgba.count >= width * height * 4 else { return mask }
@@ -74,7 +78,9 @@ enum PipelineRemovalMask {
             results.withUnsafeMutableBufferPointer { out in
                 let base = out.baseAddress!
                 func run(_ index: Int) {
-                    base[index] = geometries[index].flatMap { segment($0, net: net, pixels: pixels, width: width, height: height) }
+                    base[index] = geometries[index].flatMap {
+                        segment($0, net: net, pixels: pixels, width: width, height: height, keepsProbability: probability != nil)
+                    }
                 }
                 // Largest first: a page waits for its slowest block, so it should not start last.
                 let small = geometries.indices.filter { cost[$0] <= concurrentBlockPixels / threads }
@@ -108,6 +114,18 @@ enum PipelineRemovalMask {
                 }
             }
         }
+        if let probability {
+            var page = [UInt16](repeating: 0, count: width * height)
+            for case let result? in results {
+                for y in 0..<result.frame.height {
+                    let row = (result.frame.y + y) * width + result.frame.x
+                    for x in 0..<result.frame.width {
+                        page[row + x] = max(page[row + x], result.probability[y * result.frame.width + x])
+                    }
+                }
+            }
+            probability(page)
+        }
         return mask
     }
 
@@ -139,6 +157,8 @@ enum PipelineRemovalMask {
     struct BlockMask {
         let frame: Frame
         let mask: [UInt8]
+        /// Gated probability before threshold and dilation (`keepsProbability` only).
+        var probability: [UInt16] = []
     }
 
     static func linePolygons(_ block: PipelineBlock) -> [[CGPoint]] {
@@ -188,16 +208,16 @@ enum PipelineRemovalMask {
     /// Conv classifier: the frame box-downscaled by `PipelineMaskNet.factor(T)` (edges replicated to a multiple of the
     /// factor, then of `PipelineMaskNet.align`), the probability bilinearly upsampled, thresholded inside the ROI, dilated.
     static func segment(_ geometry: Geometry, net: PipelineMaskNet?, pixels: UnsafeBufferPointer<UInt8>, width: Int,
-                        height: Int) -> BlockMask? {
+                        height: Int, keepsProbability: Bool = false) -> BlockMask? {
         let frame = geometry.frame
         guard let net, frame.pixels <= maximumBlockPixels else {
-            return polygonMask(geometry.polygons, width: width, height: height)
+            return polygonMask(geometry.polygons, width: width, height: height, keepsProbability: keepsProbability)
         }
 #if os(iOS)
         // The classifier must leave half the remaining app memory free.
         let available = os_proc_available_memory()
         if available > 0, frame.pixels * bytesPerFramePixel > available / 2 {
-            return polygonMask(geometry.polygons, width: width, height: height)
+            return polygonMask(geometry.polygons, width: width, height: height, keepsProbability: keepsProbability)
         }
 #endif
         let regions = regions(geometry)
@@ -254,7 +274,7 @@ enum PipelineRemovalMask {
             }
         }
         guard let coarse = try? net.predict(input, height: ah, width: aw) else {
-            return polygonMask(geometry.polygons, width: width, height: height)
+            return polygonMask(geometry.polygons, width: width, height: height, keepsProbability: keepsProbability)
         }
         // Bilinear: fine x samples coarse (x + 0.5) / k - 0.5, clamped to the pooled (unpadded) extent.
         func axis(_ n: Int, _ m: Int) -> [(Int, Int, Float)] {
@@ -266,6 +286,7 @@ enum PipelineRemovalMask {
         }
         let ys = axis(h, ph), xs = axis(w, pw)
         var mask = [UInt8](repeating: 0, count: frame.pixels)
+        var probability = [UInt16](repeating: 0, count: keepsProbability ? frame.pixels : 0)
         coarse.withUnsafeBufferPointer { coarseBuffer in
         regions.gate.withUnsafeBufferPointer { gateBuffer in
         mask.withUnsafeMutableBufferPointer { maskBuffer in
@@ -277,14 +298,16 @@ enum PipelineRemovalMask {
                     let (x0, x1, fx) = xs[x]
                     let top = top0[x0] * (1 - fx) + top0[x1] * fx
                     let bottom = bottom0[x0] * (1 - fx) + bottom0[x1] * fx
-                    if top * (1 - fy) + bottom * fy >= threshold { m[row + x] = 1 }
+                    let value = top * (1 - fy) + bottom * fy
+                    if value >= threshold { m[row + x] = 1 }
+                    if keepsProbability { probability[row + x] = UInt16(min(max(value, 0), 1) * 65535) }
                 }
             }
         }
         }
         }
         dilate(&mask, width: w, height: h, radius: outputDilation)
-        return BlockMask(frame: frame, mask: mask)
+        return BlockMask(frame: frame, mask: mask, probability: probability)
     }
 
     /// Frame-size 0/1 line polygons, classifier ROI (polygons dilated by `roiRadius`, plus the line ends) and
@@ -343,7 +366,7 @@ enum PipelineRemovalMask {
     }
 
     /// Fallback above `maximumBlockPixels` (or without the model): the line polygons dilated by `outputDilation`.
-    static func polygonMask(_ polygons: [[CGPoint]], width: Int, height: Int) -> BlockMask? {
+    static func polygonMask(_ polygons: [[CGPoint]], width: Int, height: Int, keepsProbability: Bool = false) -> BlockMask? {
         guard let frame = paddedFrame(polygons, pad: outputDilation + 1, width: width, height: height) else { return nil }
         let w = frame.width, h = frame.height, n = frame.pixels
         // Filled straight into the 0/1 byte mask (no float plane for these large frames).
@@ -354,8 +377,9 @@ enum PipelineRemovalMask {
                      width: w, height: h)
             }
         }
+        let probability = keepsProbability ? mask.map { $0 != 0 ? UInt16.max : 0 } : []
         dilate(&mask, width: w, height: h, radius: outputDilation)
-        return BlockMask(frame: frame, mask: mask)
+        return BlockMask(frame: frame, mask: mask, probability: probability)
     }
 
     /// Square (2r+1) binary dilation of a 0/1 byte plane (samples outside the frame ignored).

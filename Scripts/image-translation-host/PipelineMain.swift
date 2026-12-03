@@ -212,6 +212,9 @@ enum PipelineMain {
         // Model-coupled knobs and replacement models (retune.py): set before any model or page runs.
         try PipelineHostTuning.apply(shell["AIDOKU_PIPELINE_TUNING"])
         if let dump = shell["AIDOKU_PIPELINE_DUMP_MASKS"] { try PipelineHostTuning.dumpMasks(into: URL(fileURLWithPath: dump)) }
+        if let dump = shell["AIDOKU_PIPELINE_DUMP_MASK_PROBS"] {
+            try PipelineHostTuning.dumpProbabilities(into: URL(fileURLWithPath: dump))
+        }
         let modelOverride = shell["AIDOKU_PIPELINE_MODELS"].map { URL(fileURLWithPath: $0).standardizedFileURL }
         if PipelineTuning.current != PipelineTuning() || modelOverride != nil {
             log("Tuning \(PipelineHostTuning.describe(PipelineTuning.current)); models \(modelOverride?.path ?? "repository")")

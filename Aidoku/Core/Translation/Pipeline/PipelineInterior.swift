@@ -40,7 +40,8 @@ enum PipelineInterior {
         let ruled = ruleApply(blocks, raster: raster, pageSize: pageSize, layout: layout)
         guard let model, let raster, raster.width > 2, raster.height > 2, raster.pixels.count == raster.width * raster.height,
               pageSize.width >= 1, pageSize.height >= 1 else { return ruled }
-        return PipelineLearnedInterior.apply(blocks, ruled: ruled, raster: raster, pageSize: pageSize, model: model)
+        return PipelineLearnedInterior.apply(blocks, ruled: ruled, raster: raster, pageSize: pageSize, layout: layout,
+                                             model: model)
     }
 
     /// The grow rule: free lettering space per side, stopped by other text, balloons, panel, reach and ink.
@@ -549,12 +550,15 @@ enum PipelineLearnedInterior {
     }
 
     static func apply(_ blocks: [PipelineBlock], ruled: [PipelineBlock], raster: PipelineGrayRaster, pageSize: CGSize,
-                      model: PipelineInteriorModel) -> [PipelineBlock] {
+                      layout: [PipelineLayoutRegion] = [], model: PipelineInteriorModel) -> [PipelineBlock] {
+        let balloons = layout.filter { $0.kind == .balloon || $0.kind == .weakBalloon }
         let grid = Grid(raster: raster, sx: CGFloat(raster.width) / pageSize.width, sy: CGFloat(raster.height) / pageSize.height)
         let text = blocks.map { $0.role != .background ? grid.cells($0.bounds) : nil }
         return ruled.indices.map { index in
             var block = ruled[index]
-            guard let item = Item(index, blocks: blocks, ruled: ruled, text: text, grid: grid),
+            // The gate's call replaces the RF-DETR one for `detectedBalloon` (RF balloons are often missing or wrong).
+            block.detectedBalloon = nil
+            guard let item = Item(index, blocks: blocks, ruled: ruled, text: text, grid: grid, balloons: balloons),
                   1 / (1 + exp(-model.gate.sum(item.gateFeatures))) >= model.threshold else { return block }
             let offsets = (0..<4).map { max(0, model.joint.sum(item.sideFeatures($0))) }
             let s = item.source, e = Double(item.em)
@@ -563,6 +567,7 @@ enum PipelineLearnedInterior {
                             min(grid.width, Int((Double(s.x1) + offsets[1] * e).rounded())),
                             min(grid.height, Int((Double(s.y1) + offsets[3] * e).rounded())))
             block.balloon = grid.rect(box)
+            block.detectedBalloon = block.balloon
             block.rows = item.component.flatMap { rows($0, box: box, grid: grid) }
             return block
         }
@@ -575,9 +580,13 @@ enum PipelineLearnedInterior {
         let general: [Double]
         let profiles: [[Double]]
         let offsets: [[Double]]   // comp, comp_c2, rule, RF inscribed, RF (left, right, top, bottom)
+        /// The best-scored RF-DETR balloon of any score (`.balloon` or `.weakBalloon`) holding >= half the block:
+        /// score, share of the block inside, balloon area / block area (zeros without one).
+        let detector: [Double]
         let component: Mask?
 
-        init?(_ index: Int, blocks: [PipelineBlock], ruled: [PipelineBlock], text: [Box?], grid: Grid) {
+        init?(_ index: Int, blocks: [PipelineBlock], ruled: [PipelineBlock], text: [Box?], grid: Grid,
+              balloons: [PipelineLayoutRegion] = []) {
             let block = blocks[index]
             guard let s = text[index], !block.lines.isEmpty else { return nil }
             let thickness = block.lines.map { block.vertical ? $0.bounds.width : $0.bounds.height }.sorted()
@@ -608,6 +617,7 @@ enum PipelineLearnedInterior {
                         Double(CGFloat(s.y0 - box.y0) / em), Double(CGFloat(box.y1 - s.y1) / em)]
             }
             offsets = [outward(comp), outward(second), outward(rule), outward(inscribed), outward(rf)]
+            detector = PipelineLearnedInterior.detector(block.bounds, balloons)
         }
 
         /// Side model input: side, general, profiles and offsets with this side first.
@@ -619,13 +629,29 @@ enum PipelineLearnedInterior {
             return x
         }
 
-        /// Gate input: general, profiles, then the comp, rule, RF inscribed and RF offsets.
+        /// Gate input: general, profiles, the comp, rule, RF inscribed and RF offsets, then the detector balloon.
         var gateFeatures: [Double] {
             var x = general
             for p in profiles { x += p }
             for k in [0, 2, 3, 4] { x += offsets[k] }
-            return x
+            return x + detector
         }
+    }
+
+    /// `Item.detector` (page pixels; the first of equal scores wins).
+    static func detector(_ bounds: CGRect, _ balloons: [PipelineLayoutRegion]) -> [Double] {
+        let area = Double(max(0, bounds.width) * max(0, bounds.height))
+        var best: [Double] = [0, 0, 0]
+        for region in balloons {
+            let b = region.bounds
+            let w = min(bounds.maxX, b.maxX) - max(bounds.minX, b.minX), h = min(bounds.maxY, b.maxY) - max(bounds.minY, b.minY)
+            let share = Double(max(0, w) * max(0, h)) / max(1e-9, area)
+            let score = Double(region.score)
+            if share >= 0.5, score > best[0] {
+                best = [score, share, Double(b.width * b.height) / max(1, area)]
+            }
+        }
+        return best
     }
 
     /// Paper level of the text box: the mean of its most common 16-level band; toned for mid-gray paper.

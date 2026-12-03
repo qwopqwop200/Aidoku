@@ -41,6 +41,17 @@ enum PipelineHostTuning {
         }
     }
 
+    /// Writes every page's S6 probability (before threshold and dilation) as DIR/ID.p.z: raw deflate of
+    /// width x height little-endian UInt16 (65535 = 1), next to the masks (convmask/mprob.py scores them).
+    static func dumpProbabilities(into directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        TranslationPipeline.probabilityObserver = { id, _, _, values in
+            let data = values.withUnsafeBufferPointer { Data(buffer: $0) }
+            guard let packed = try? (data as NSData).compressed(using: .zlib) as Data else { return }
+            try? packed.write(to: directory.appendingPathComponent(id + ".p.z"))
+        }
+    }
+
     static func digest(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
     }

@@ -20,6 +20,8 @@ final class PipelineRFDETRModel: @unchecked Sendable {
         return [tuning.layoutTextFloor, tuning.layoutSFXFloor, tuning.balloonFloor, tuning.layoutFrameFloor]
     }
     static let selectedCount = 160
+    /// Balloons scored from here up to `balloonFloor` are kept as `.weakBalloon` (S4b gate evidence only).
+    static let weakBalloonFloor: Float = 0.05
 
     enum Failure: Error { case modelContract(String), nonfiniteOutput }
 
@@ -244,7 +246,10 @@ enum PipelineLayoutDetection {
         let logitData = raw.logits.withUnsafeBufferPointer(ofType: Float.self) { Array($0) }
         let boxStride = raw.boxes.strides.map(\.intValue), logitStride = raw.logits.strides.map(\.intValue)
         let thresholds = PipelineRFDETRModel.thresholds
-        let floor = thresholds.min() ?? 0
+        let balloonClass = PipelineRFDETRModel.kinds.firstIndex(of: .balloon) ?? 2
+        var floors = thresholds
+        floors[balloonClass] = min(floors[balloonClass], PipelineRFDETRModel.weakBalloonFloor)
+        let floor = floors.min() ?? 0
         var scores: [(flat: Int, confidence: Float)] = []
         for q in 0..<queries {
             for c in 0..<classes {
@@ -257,13 +262,13 @@ enum PipelineLayoutDetection {
         scores.sort { $0.confidence == $1.confidence ? $0.flat < $1.flat : $0.confidence > $1.confidence }
         let selected = scores.prefix(PipelineRFDETRModel.selectedCount).filter {
             let c = $0.flat % classes
-            return c < thresholds.count && $0.confidence >= thresholds[c]
+            return c < floors.count && $0.confidence >= floors[c]
         }
         let page = CGRect(x: 0, y: 0, width: width, height: height)
         var regions: [PipelineLayoutRegion] = []
         for candidate in selected {
             let q = candidate.flat / classes, c = candidate.flat % classes
-            let kind = PipelineRFDETRModel.kinds[c]
+            let kind = c == balloonClass && candidate.confidence < thresholds[c] ? .weakBalloon : PipelineRFDETRModel.kinds[c]
             let v = (0..<4).map { boxData[q * boxStride[1] + $0 * boxStride[2]] }
             guard v.allSatisfy(\.isFinite), v[2] >= 0, v[3] >= 0 else { throw PipelineRFDETRModel.Failure.nonfiniteOutput }
             let box = CGRect(x: CGFloat(v[0] - v[2] / 2) * CGFloat(width), y: CGFloat(v[1] - v[3] / 2) * CGFloat(height),

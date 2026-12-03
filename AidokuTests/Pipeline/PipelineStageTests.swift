@@ -906,6 +906,13 @@ struct PipelineStageTests {
         #expect(alignedTops(cohorts: [[0, 1, 2, 3]]) == [150, 150, 150, 150])
         // A family of other members does not.
         #expect(alignedTops(cohorts: [[1, 2]]) == [170, 170, 170, 121])
+        // Stacked source lines (page 0636): one left edge, one right edge or one centre; far apart is none.
+        let line = CGRect(x: 30, y: 490, width: 780, height: 38)
+        #expect(PipelineLayout.stackEdge(line, CGRect(x: 31, y: 561, width: 475, height: 37), em: 44) == .left)
+        #expect(PipelineLayout.stackEdge(line, CGRect(x: 335, y: 561, width: 475, height: 37), em: 44) == .right)
+        #expect(PipelineLayout.stackEdge(line, CGRect(x: 182, y: 561, width: 475, height: 37), em: 44) == .centre)
+        #expect(PipelineLayout.stackEdge(line, CGRect(x: 100, y: 561, width: 475, height: 37), em: 44) == nil)
+        #expect(PipelineLayout.stackEdge(line, CGRect(x: 31, y: 900, width: 475, height: 37), em: 44) == nil)
     }
 
     @Test func rotationFollowsTiltedLineQuads() {
@@ -944,8 +951,12 @@ struct PipelineStageTests {
         #expect(skin.stroke?.components?.first ?? 0 > 0.9 && skin.strokeWidth > 4)
         // A source outline too close to its own fill does not count: a halo is added.
         block.style = styled(50, fill: PipelineRGB(r: 222, g: 96, b: 68), stroke: PipelineRGB(r: 200, g: 90, b: 60), width: 5)
-        let weak = PipelinePainter.legible(block: block, fontPixels: 50, background: PipelineRGB(r: 237, g: 208, b: 178))
+        let weak = PipelinePainter.legible(block: block, fontPixels: 50, background: PipelineRGB(r: 230, g: 110, b: 80))
         #expect(weak.stroke?.components?.first == 0)
+        // Page 0076 block 9: cyan text whose near-white source outline separates it by 2.41 keeps that outline.
+        block.style = styled(50, fill: PipelineRGB(r: 0, g: 175, b: 231), stroke: PipelineRGB(r: 231, g: 254, b: 253), width: 5)
+        let cyan = PipelinePainter.legible(block: block, fontPixels: 50, background: PipelineRGB(r: 120, g: 200, b: 240))
+        #expect(cyan.stroke?.components?.first ?? 0 > 0.85)
     }
 
     @Test func painterReportsWhatItPaints() {
@@ -972,11 +983,14 @@ struct PipelineStageTests {
         #expect(PipelineLayout.MeasuredText.couples("할", "수") && PipelineLayout.MeasuredText.couples("몇", "번"))
         // Compaction counts lone graphemes and split phrases when it picks among wraps.
         #expect(PipelineLayout.badBreaks(["있을", "수", "있어"]) == 2 && PipelineLayout.badBreaks(["있을 수", "있어"]) == 0)
-        // A grown box keeps the text centred on its source, not on the box.
+        // A grown box keeps the text over its source; in a detected balloon it sits at the balloon's vertical centre.
         var block = placedBlock(0, CGRect(x: 500, y: 200, width: 80, height: 60), "안녕")
         block.balloon = CGRect(x: 100, y: 100, width: 800, height: 300)
+        let free = PipelineLayout.place([block], pageSize: CGSize(width: 1000, height: 1000))
+        #expect(abs(free[0].frame.midX - 540) < 1 && abs(free[0].frame.midY - 230) < 1, "\(free[0].frame)")
+        block.detectedBalloon = CGRect(x: 80, y: 80, width: 840, height: 340)
         let placed = PipelineLayout.place([block], pageSize: CGSize(width: 1000, height: 1000))
-        #expect(abs(placed[0].frame.midX - 540) < 1 && abs(placed[0].frame.midY - 230) < 1, "\(placed[0].frame)")
+        #expect(abs(placed[0].frame.midX - 540) < 1 && abs(placed[0].frame.midY - 250) < 1, "\(placed[0].frame)")
     }
 
     @Test func rowSpansWidenTheMiddleLinesOfARoundBalloon() {
@@ -1146,14 +1160,10 @@ struct PipelineStageTests {
         #expect(withoutImage.first?.translatesPageLettering == nil)
     }
 
-    @Test func emergencySplitsAvoidLatinWordsAndNumbersAndCondenseFirst() {
+    @Test func emergencySplitsAvoidLatinWordsAndNumbers() {
         let characters = Array("Chulsoo").map(String.init)
         #expect(PipelineLayout.MeasuredText.adjustedSplit(characters, start: 0, end: 3) != 3)
         #expect(PipelineLayout.MeasuredText.joinsLatinOrNumber("1", ",") && !PipelineLayout.MeasuredText.joinsLatinOrNumber("가", "나"))
-        // A word just too wide for the box is narrowed (0.9) rather than split.
-        let text = PipelineLayout.MeasuredText("가나다라마", font: PipelineLayout.font(size: PipelineLayout.referenceSize))
-        let narrow = text.condensed(by: 0.9)
-        #expect(abs(narrow.widestWord - text.widestWord * 0.9) < 0.001 && narrow.scale == 0.9)
         #expect(ReaderTranslationPipelineService.renderOnlyFailure("s7: x; s9: 1 erased block(s) not placed"))
         #expect(!ReaderTranslationPipelineService.renderOnlyFailure("s5: timeout"))
     }

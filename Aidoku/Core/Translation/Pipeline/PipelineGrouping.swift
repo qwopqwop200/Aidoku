@@ -100,7 +100,8 @@ enum PipelineGrouping {
             // Ruby readings are erased with the block (S6 uses its lines) but are not part of its text or bounds.
             return PipelineBlock(id: 0, lines: members + group.readings.map { usable[$0] }, bounds: bounds, polygon: group.polygon,
                 vertical: group.vertical, readingOrder: 0,
-                sourceText: joinedText(members.map(\.text)), balloon: enclosingBalloon(bounds, balloons), measureBounds: measured)
+                sourceText: joinedText(members.map(\.text)), balloon: enclosingBalloon(bounds, balloons), measureBounds: measured,
+                detectedBalloon: enclosingBalloon(bounds, balloons))
         }
         let order = readingOrder(blocks, layout: layout, pageSize: pageSize, raster: raster, direction: direction)
         blocks = order.enumerated().map { rank, index in
@@ -200,5 +201,148 @@ enum PipelineGrouping {
 private extension CGRect {
     var isFinite: Bool {
         !isNull && [minX, minY, maxX, maxY].allSatisfy(\.isFinite)
+    }
+}
+
+/// S4 column merge: vertical blocks set side by side in one balloon as columns of one paragraph become one block.
+/// A pair qualifies when both are vertical non-background text with tops within 0.1 em, heights within 1.5x, line
+/// widths within 1.25x and 0 < gap <= 2.5 em; the paper around the first reaches the second (4-connected flood on
+/// the S4 gray raster within +-14 em, both blocks' lines erased, holes filled) and the flood with the ink closed by 2
+/// cells stays enclosed; and the columns are tight (gap <= 1.1 em) or widely pitched inside the blocks (median line
+/// pitch >= 1.38 em). Em = the smaller block median line width. Fit on the GT merges of pages 0063/0064/0807/0135,
+/// excluding every other same-balloon pair of the 830 pages.
+extension PipelineGrouping {
+    static let columnTop: CGFloat = 0.1, columnHeight: CGFloat = 1.5, columnWidth: CGFloat = 1.25, columnGap: CGFloat = 2.5
+    static let columnTightGap: CGFloat = 1.1, columnWidePitch: CGFloat = 1.38
+
+    static func mergeColumns(_ blocks: [PipelineBlock], raster: PipelineGrayRaster?, pageSize: CGSize,
+                             layout: [PipelineLayoutRegion], direction: PipelineReadingDirection) -> [PipelineBlock] {
+        guard let raster, raster.width > 2, raster.height > 2, raster.pixels.count == raster.width * raster.height,
+              pageSize.width >= 1, pageSize.height >= 1, blocks.count > 1 else { return blocks }
+        let grid = PipelineLearnedInterior.Grid(raster: raster, sx: CGFloat(raster.width) / pageSize.width,
+                                                sy: CGFloat(raster.height) / pageSize.height)
+        func median(_ v: [CGFloat]) -> CGFloat {
+            let s = v.sorted(), n = s.count
+            return n % 2 == 1 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2
+        }
+        let candidates = blocks.indices.filter { blocks[$0].vertical && blocks[$0].role != .background && !blocks[$0].lines.isEmpty }
+        let em = Dictionary(uniqueKeysWithValues: candidates.map { ($0, median(blocks[$0].lines.map(\.bounds.width))) })
+        var parent = Array(blocks.indices)
+        func root(_ i: Int) -> Int { parent[i] == i ? i : root(parent[i]) }
+        var merged = false
+        for (n, i) in candidates.enumerated() {
+            for j in candidates[(n + 1)...] {
+                let a = blocks[i].bounds, b = blocks[j].bounds
+                let ea = em[i]!, eb = em[j]!, e = min(ea, eb)
+                guard e > 0, a.height > 0, b.height > 0 else { continue }
+                let gap = max(a.minX, b.minX) - min(a.maxX, b.maxX)
+                guard abs(a.minY - b.minY) <= columnTop * e, max(a.height, b.height) / min(a.height, b.height) <= columnHeight,
+                      gap > 0, gap <= columnGap * e, max(ea, eb) / e <= columnWidth else { continue }
+                var pitches: [CGFloat] = []
+                for block in [blocks[i], blocks[j]] {
+                    let xs = block.lines.map(\.bounds.minX).sorted()
+                    pitches += zip(xs, xs.dropFirst()).map { $1 - $0 }
+                }
+                let pitch = pitches.isEmpty ? 0 : median(pitches)
+                guard gap <= columnTightGap * e || pitch >= columnWidePitch * e,
+                      sharePaper(blocks[i], blocks[j], em: e, grid: grid) else { continue }
+                parent[root(j)] = root(i)
+                merged = true
+            }
+        }
+        guard merged else { return blocks }
+        var groups: [Int: [Int]] = [:]
+        for i in blocks.indices { groups[root(i), default: []].append(i) }
+        let balloons = layout.filter { $0.kind == .balloon && $0.bounds.isFinite && !$0.bounds.isEmpty }
+        var out: [PipelineBlock] = []
+        for i in blocks.indices where root(i) == i {
+            let members = groups[i]!.sorted { blocks[$0].readingOrder < blocks[$1].readingOrder }
+            guard members.count > 1 else { out.append(blocks[i]); continue }
+            var block = blocks[members[0]]
+            let parts = members.map { blocks[$0] }
+            block.lines = parts.flatMap(\.lines)
+            block.bounds = parts.reduce(CGRect.null) { $0.union($1.bounds) }
+            let r = block.bounds
+            block.polygon = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+                             CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
+            block.sourceText = joinedText(parts.map(\.sourceText))
+            block.measureBounds = parts.contains { $0.measureBounds != nil }
+                ? parts.reduce(CGRect.null) { $0.union($1.measureBounds ?? $1.bounds) } : nil
+            block.balloon = enclosingBalloon(block.bounds, balloons)
+            block.detectedBalloon = block.balloon
+            out.append(block)
+        }
+        let order = readingOrder(out, layout: layout, pageSize: pageSize, raster: raster, direction: direction)
+        return order.enumerated().map { rank, index in
+            var block = out[index]
+            block.id = rank
+            block.readingOrder = rank
+            return block
+        }
+    }
+
+    /// The paper flood from `a` (both blocks' lines erased) covers more than half of `b`'s cells, and the flood with
+    /// the ink closed by 2 cells does not touch the window edge.
+    static func sharePaper(_ a: PipelineBlock, _ b: PipelineBlock, em: CGFloat, grid: PipelineLearnedInterior.Grid) -> Bool {
+        guard let sa = grid.cells(a.bounds), let sb = grid.cells(b.bounds) else { return false }
+        let e = max(1, Int((em * grid.sx).rounded(.up)))
+        let x0 = max(0, min(sa.x0, sb.x0) - 14 * e), y0 = max(0, min(sa.y0, sb.y0) - 14 * e)
+        let x1 = min(grid.width, max(sa.x1, sb.x1) + 14 * e), y1 = min(grid.height, max(sa.y1, sb.y1) + 14 * e)
+        let w = x1 - x0, h = y1 - y0
+        guard w > 0, h > 0 else { return false }
+        let paper = PipelineLearnedInterior.paper(grid, sa).0
+        var dirty = [Bool](repeating: false, count: w * h)
+        for y in 0..<h { for x in 0..<w { dirty[y * w + x] = abs(grid.gray(x + x0, y + y0) - paper) > 64 } }
+        let ef = Double(em * grid.sx) * 0.2
+        let pad = max(2, ef >= 0 ? Int((ef + 0.5).rounded(.down)) : 0)
+        for line in a.lines + b.lines {
+            guard let c = grid.cells(line.bounds) else { continue }
+            let ly0 = max(0, c.y0 - pad - y0), ly1 = min(h, max(0, c.y1 + pad - y0))
+            let lx0 = max(0, c.x0 - pad - x0), lx1 = min(w, max(0, c.x1 + pad - x0))
+            guard ly0 < ly1, lx0 < lx1 else { continue }
+            for y in ly0..<ly1 { for x in lx0..<lx1 { dirty[y * w + x] = false } }
+        }
+        let seed = (sa.x0 - x0, sa.y0 - y0, sa.x1 - x0, sa.y1 - y0)
+        func flood(_ blocked: [Bool]) -> [Bool]? {
+            var on = [Bool](repeating: false, count: w * h), stack: [Int] = []
+            for y in seed.1..<seed.3 { for x in seed.0..<seed.2 where !blocked[y * w + x] && !on[y * w + x] {
+                on[y * w + x] = true; stack.append(y * w + x)
+            } }
+            guard !stack.isEmpty else { return nil }
+            spread(&on, &stack) { !blocked[$0] }
+            // Holes: cells not reached from the edge through cells outside the flood.
+            var outside = [Bool](repeating: false, count: w * h), edge: [Int] = []
+            for k in 0..<(w * h) where !on[k] {
+                let x = k % w, y = k / w
+                if x == 0 || y == 0 || x == w - 1 || y == h - 1 { outside[k] = true; edge.append(k) }
+            }
+            spread(&outside, &edge) { !on[$0] }
+            return (0..<(w * h)).map { on[$0] || !outside[$0] }
+        }
+        func spread(_ on: inout [Bool], _ stack: inout [Int], _ open: (Int) -> Bool) {
+            while let k = stack.popLast() {
+                let x = k % w, y = k / w
+                for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] where nx >= 0 && ny >= 0 && nx < w && ny < h {
+                    let n = ny * w + nx
+                    if !on[n] && open(n) { on[n] = true; stack.append(n) }
+                }
+            }
+        }
+        guard let open = flood(dirty) else { return false }
+        var inside = 0, total = 0
+        for y in (sb.y0 - y0)..<(sb.y1 - y0) { for x in (sb.x0 - x0)..<(sb.x1 - x0) { total += 1; if open[y * w + x] { inside += 1 } } }
+        guard total > 0, Double(inside) / Double(total) > 0.5 else { return false }
+        var closed = dirty
+        for _ in 0..<2 {
+            let prev = closed
+            for k in 0..<(w * h) where !prev[k] {
+                let x = k % w, y = k / w
+                if (x > 0 && prev[k - 1]) || (x < w - 1 && prev[k + 1]) || (y > 0 && prev[k - w]) || (y < h - 1 && prev[k + w]) { closed[k] = true }
+            }
+        }
+        guard let shut = flood(closed) else { return false }
+        for x in 0..<w where shut[x] || shut[(h - 1) * w + x] { return false }
+        for y in 0..<h where shut[y * w] || shut[y * w + w - 1] { return false }
+        return true
     }
 }

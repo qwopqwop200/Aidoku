@@ -38,9 +38,11 @@ struct PipelineTuning: Equatable, Sendable {
     var interiorVerticalReach: CGFloat = 3
     /// S4b: RF frame score a panel needs to bound the growth.
     var interiorFrameScore: Float = 0.7
-    /// S6 glyph probability cut and output dilation (px).
-    var maskThreshold: Float = 0.15
-    var maskDilation = 2
+    /// S6 glyph probability cut and output dilation (px): a wider dilation with a higher cut erases more of
+    /// each glyph for little stray mask (2026-12-03 grid on train folds, threshold 0.01-0.60 x dilation 1-8,
+    /// scored offline from dumped probabilities: recall 0.99911 -> 0.99958, residual regions 24 -> 10).
+    var maskThreshold: Float = 0.31
+    var maskDilation = 6
     /// S6 line ends: boxes searched this many thicknesses past each end, and the margin added to the
     /// line-end regressor's prediction.
     var lineEndExtension = 0.5
@@ -51,9 +53,9 @@ struct PipelineTuning: Equatable, Sendable {
     /// share of its short side.
     var layoutBalloonInset: CGFloat = 0.02
     /// S9 fit cap in a balloon, relative to the source lettering size.
-    var layoutBalloonCap: CGFloat = 1.05
+    var layoutBalloonCap: CGFloat = 1.35
     /// S9: smallest whole-word size, relative to the split-word size, preferred over splitting a word.
-    var layoutWholeWordRatio: CGFloat = 0.8
+    var layoutWholeWordRatio: CGFloat = 0.68
     /// S9: a tall paragraph in a balloon keeps its lines within this many source widths.
     var layoutTallWidth: CGFloat = 1.7
     /// S9 cohorts: 1 = every family takes the page's smallest family step, 0 = each family keeps its own.
@@ -64,6 +66,26 @@ struct PipelineTuning: Equatable, Sendable {
     /// S9: a fit that cuts a word is replaced by a whole-word fit along the balloon's row spans at no less than
     /// this share of its size (0 = off).
     var layoutSpanWhole: CGFloat = 0.9
+    /// S9: a one-line horizontal source stays one line when that keeps at least this share of the
+    /// multi-line size (0 = whenever one line fits at all; 1 = off).
+    var layoutOneLine: CGFloat = 0
+    /// S10: text below this contrast (WCAG ratio) with its background, whose predicted outline does not
+    /// reach `paintOutlineKeep` against the fill, gets a black or white outline instead.
+    var paintContrast: CGFloat = 3
+    /// S10: a predicted outline separating the fill by at least this much is kept (2026-11-30 labels:
+    /// readable outlines sit at 2.4-2.6 against the fill, unreadable ones at 1.1-1.4).
+    var paintOutlineKeep: CGFloat = 2
+    /// S9: clear space (em of the block's source size) a block keeps from frames placed before it.
+    var layoutFrameGap: CGFloat = 0.5
+    /// S9: families grow past what earlier frames left them by pushing neighbours apart (`PipelineLayout.grow`).
+    var layoutGrow = true
+    /// S9: balloon text that would paint below its source size may spill this many source em past the balloon
+    /// on each side (stopping at other sources, balloons and frames, inside the panel); 0 = off.
+    var layoutBalloonSpill: CGFloat = 1
+    /// S9: balloon text keeps lines as wide as the balloon instead of the narrowest wrap no taller than the source.
+    var layoutBalloonWide = true
+    /// S9: text in a balloon sits at the balloon's vertical centre.
+    var layoutBalloonCentre = true
 
     /// The set every stage reads. Written only by the host before any page runs.
     nonisolated(unsafe) static var current = PipelineTuning()
@@ -107,6 +129,14 @@ struct PipelineTuning: Equatable, Sendable {
             "layoutPageScale": layoutPageScale,
             "layoutFamilyShare": layoutFamilyShare,
             "layoutSpanWhole": Double(layoutSpanWhole),
+            "layoutOneLine": Double(layoutOneLine),
+            "paintContrast": Double(paintContrast),
+            "paintOutlineKeep": Double(paintOutlineKeep),
+            "layoutFrameGap": Double(layoutFrameGap),
+            "layoutGrow": layoutGrow ? 1 : 0,
+            "layoutBalloonSpill": Double(layoutBalloonSpill),
+            "layoutBalloonWide": layoutBalloonWide ? 1 : 0,
+            "layoutBalloonCentre": layoutBalloonCentre ? 1 : 0,
         ]
     }
 
@@ -146,6 +176,14 @@ struct PipelineTuning: Equatable, Sendable {
         case "layoutPageScale": layoutPageScale = value
         case "layoutFamilyShare": layoutFamilyShare = value
         case "layoutSpanWhole": layoutSpanWhole = CGFloat(value)
+        case "layoutOneLine": layoutOneLine = CGFloat(value)
+        case "paintContrast": paintContrast = CGFloat(value)
+        case "paintOutlineKeep": paintOutlineKeep = CGFloat(value)
+        case "layoutFrameGap": layoutFrameGap = CGFloat(value)
+        case "layoutGrow": layoutGrow = value >= 0.5
+        case "layoutBalloonSpill": layoutBalloonSpill = CGFloat(value)
+        case "layoutBalloonWide": layoutBalloonWide = value >= 0.5
+        case "layoutBalloonCentre": layoutBalloonCentre = value >= 0.5
         default: return false
         }
         return true

@@ -33,9 +33,9 @@ DEFAULTS = dict(layoutTextFloor=0.25, layoutSFXFloor=0.20, layoutFrameFloor=0.50
                 recognitionLinePadDivisor=20, lineKeepScale=1.0, fragmentConfidence=0.6, roleSFXScore=0.8, roleBalloonScore=0.5,
                 roleRescueBalloon=0.5, roleRescueSFX=0.1,
                 interiorHorizontalReach=8, interiorVerticalReach=3, interiorFrameScore=0.7,
-                maskThreshold=0.15, maskDilation=2, lineEndExtension=0.5, lineEndMargin=0.35, fontLevel=0.02845,
-                layoutBalloonInset=0.02, layoutBalloonCap=1.05, layoutWholeWordRatio=0.8, layoutTallWidth=1.7, layoutPageScale=0.0,
-                layoutFamilyShare=1.0, layoutSpanWhole=0.9)
+                maskThreshold=0.31, maskDilation=6, lineEndExtension=0.5, lineEndMargin=0.35, fontLevel=0.02845,
+                layoutBalloonInset=0.02, layoutBalloonCap=1.35, layoutWholeWordRatio=0.68, layoutTallWidth=1.7, layoutPageScale=0.0,
+                layoutFamilyShare=1.0, layoutSpanWhole=0.9, layoutOneLine=0.0, paintContrast=3.0, paintOutlineKeep=2.0, layoutFrameGap=0.5, layoutGrow=1.0, layoutBalloonSpill=1.0, layoutBalloonWide=1.0, layoutBalloonCentre=1.0)
 # knob: (step, lower, upper, kind). Order = pipeline order, so later knobs are fitted on top of earlier ones.
 # kind 'render' = decided on compare.py + merge GT; 'mask' = mscore (S6 vs GT glyphs) with render as guard;
 # 'font' = S8 source font px vs GT font-size classes with render as guard.
@@ -62,16 +62,21 @@ KNOBS = {
     'interiorVerticalReach': (0.5, 1, 6, 'render'),
     'interiorFrameScore': (0.05, 0.5, 0.9, 'render'),         # only acts at or above layoutFrameFloor
     'maskThreshold': (0.05, 0.05, 0.6, 'mask'),
-    'maskDilation': (1, 0, 5, 'mask'),
+    'maskDilation': (1, 0, 8, 'mask'),
     'lineEndExtension': (0.1, 0.2, 1.0, 'mask'),
     'lineEndMargin': (0.05, 0.1, 0.7, 'mask'),
     'fontLevel': (0.02, -0.1, 0.16, 'font'),
     'layoutBalloonInset': (0.01, 0.0, 0.08, 'render'),        # S9 knobs: decided on the render items or, better, on
-    'layoutBalloonCap': (0.025, 1.0, 1.15, 'render'),         # --objective typeset (they were fitted on it)
+    'layoutBalloonCap': (0.05, 1.0, 1.6, 'render'),           # --objective typeset (they were fitted on it)
     'layoutWholeWordRatio': (0.05, 0.6, 0.95, 'render'),
     'layoutTallWidth': (0.2, 1.0, 2.6, 'render'),
     'layoutFamilyShare': (0.1, 0.4, 1.0, 'render'),
     'layoutSpanWhole': (0.05, 0.8, 1.0, 'render'),
+    'layoutOneLine': (0.1, 0.0, 1.0, 'render'),
+    'paintContrast': (0.25, 1.0, 4.5, 'render'),
+    'paintOutlineKeep': (0.25, 1.0, 4.5, 'render'),
+    'layoutFrameGap': (0.25, 0.0, 2.0, 'render'),
+    'layoutBalloonSpill': (0.5, 0.0, 3.0, 'render'),
 }
 # The first stage a knob changes (PipelineTuning readers): a candidate replays the saved stages before it
 # (--from-stages) of a run that has the same values for every knob of an earlier stage. Unlisted: S1-S3, full run.
@@ -80,7 +85,7 @@ FROM = dict(fragmentConfidence='s4', roleSFXScore='s4', roleBalloonScore='s4',  
             roleRescueBalloon='s5', roleRescueSFX='s5',                                 # rescue after S5
             maskThreshold='s5', maskDilation='s5', lineEndExtension='s5', lineEndMargin='s5',  # S6
             fontLevel='s8', layoutBalloonInset='s8', layoutBalloonCap='s8', layoutWholeWordRatio='s8',  # S8 / S9
-            layoutTallWidth='s8', layoutFamilyShare='s8', layoutSpanWhole='s8', layoutPageScale='s8')
+            layoutTallWidth='s8', layoutFamilyShare='s8', layoutSpanWhole='s8', layoutOneLine='s8', paintContrast='s8', paintOutlineKeep='s8', layoutFrameGap='s8', layoutGrow='s8', layoutBalloonSpill='s8', layoutBalloonWide='s8', layoutBalloonCentre='s8', layoutPageScale='s8')
 RANK = {None: 0, 's4': 1, 's5': 2, 's8': 3}
 # Left out of --knobs all: no effect on dev (balloonFloor already drops those balloons). Name it to sweep it.
 NOT_IN_ALL = {'roleBalloonScore', 'layoutPageScale'}
@@ -104,8 +109,8 @@ def log(msg):
 def check_defaults():
     src = (REPO / 'Aidoku/Core/Translation/Pipeline/PipelineTuning.swift').read_text()
     for k, v in DEFAULTS.items():
-        m = re.search(rf'var {k}(?:: \w+)? = (-?[0-9._]+)', src)
-        assert m and float(m.group(1).replace('_', '')) == float(v), f'DEFAULTS[{k}] = {v} disagrees with PipelineTuning.swift ({m and m.group(1)})'
+        m = re.search(rf'var {k}(?:: \w+)? = (-?[0-9._]+|true|false)', src)
+        assert m and float({'true': '1', 'false': '0'}.get(m.group(1), m.group(1)).replace('_', '')) == float(v), f'DEFAULTS[{k}] = {v} disagrees with PipelineTuning.swift ({m and m.group(1)})'
 
 
 def fmt(v):

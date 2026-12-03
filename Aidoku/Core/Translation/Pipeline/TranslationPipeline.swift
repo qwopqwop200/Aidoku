@@ -41,6 +41,9 @@ enum TranslationPipeline {
     /// Host-only observer of each page's S6 removal mask (page id, width, height, mask, erased block
     /// ids), for mask scoring when knobs are re-fitted; nil in the app. Set before any page runs.
     nonisolated(unsafe) static var removalObserver: (@Sendable (String, Int, Int, [UInt8], [Int]) -> Void)?
+    /// Host-only observer of each page's S6 glyph probability before threshold and dilation (page id, width,
+    /// height, 65535 = 1), for scoring every mask threshold from one run; nil in the app.
+    nonisolated(unsafe) static var probabilityObserver: (@Sendable (String, Int, Int, [UInt16]) -> Void)?
 
     enum Stage {
         static let decode = "decode"
@@ -186,7 +189,8 @@ enum TranslationPipeline {
             classified = await timings.record(Stage.group) {
                 let grouped = PipelineGrouping.group(read, layout: layout, pageSize: pageSize, raster: front.gray,
                                                direction: page.readingDirection)
-                return PipelineRoleFilter.classify(grouped, layout: layout)
+                return PipelineGrouping.mergeColumns(PipelineRoleFilter.classify(grouped, layout: layout), raster: front.gray,
+                                                     pageSize: pageSize, layout: layout, direction: page.readingDirection)
             }
         } else {
             let lines = await timings.record(Stage.assemble) { PipelineLineAssembly.assemble(front.lines, layout: layout) }
@@ -213,7 +217,8 @@ enum TranslationPipeline {
             classified = await timings.record(Stage.group) {
                 let grouped = PipelineGrouping.group(read, layout: layout, pageSize: pageSize, raster: front.gray,
                                                direction: page.readingDirection)
-                return PipelineRoleFilter.classify(grouped, layout: layout)
+                return PipelineGrouping.mergeColumns(PipelineRoleFilter.classify(grouped, layout: layout), raster: front.gray,
+                                                     pageSize: pageSize, layout: layout, direction: page.readingDirection)
             }
         }
         // S5 (LLM or replay) reads only the S4 text, bounds and roles: it starts before S4b, whose
@@ -261,6 +266,7 @@ enum TranslationPipeline {
                 guard let source = interior[block.id] else { return block }
                 var block = block
                 block.balloon = source.balloon
+                block.detectedBalloon = source.detectedBalloon
                 block.rows = source.rows
                 block.panel = source.panel
                 return block
@@ -457,12 +463,16 @@ enum TranslationPipeline {
         erased.paintable = paintable.map(\.id)
         let removal = await timings.record(Stage.mask) {
             if let saved { return saved.removal }
+            let probability = probabilityObserver.map { observer in
+                { (values: [UInt16]) in observer(page.id, page.width, page.height, values) }
+            }
             // The shared raster holds exactly the bytes PipelineRemovalMask would convert itself.
             if let raster = raster?.current {
                 return PipelineRemovalMask.build(rgba: raster.rgba, width: raster.width, height: raster.height,
-                                           blocks: paintable, layout: layout, net: models.removalMask)
+                                           blocks: paintable, layout: layout, net: models.removalMask, probability: probability)
             }
-            return PipelineRemovalMask.build(page, blocks: paintable, layout: layout, net: models.removalMask)
+            return PipelineRemovalMask.build(page, blocks: paintable, layout: layout, net: models.removalMask,
+                                             probability: probability)
         }
         removalObserver?(page.id, page.width, page.height, removal, paintable.map(\.id))
         if checkpoints != nil { erased.removal = removal }

@@ -225,7 +225,7 @@ def items(p, blocks, R):
         g = [(s[2] - s[0]) / ef, (s[3] - s[1]) / ef, float(b['vertical']), float(len(b['lines'])), float(toned),
              float(boxes['rf'] is not None), float(PATHS.index(path)), float(PATHS.index(path2))]
         off = {n: offsets(boxes[n], s, ef) for n in NAMES}
-        out.append(dict(src=s, e=ef, g=g, sf=sf, off=off, boxes=boxes, path=path, mask=mask,
+        out.append(dict(src=s, e=ef, g=g, sf=sf, off=off, boxes=boxes, path=path, mask=mask, det=detector(b['bounds'], p['layout']),
                         app_rows=info.get('rowspans'), sx=C.sx, sy=C.sy, rw=C.w, rh=C.h))
     return out
 
@@ -243,7 +243,23 @@ def gate_x(r):
     f = list(r['g'])
     for t in range(4): f += r['sf'][t]
     for n in ('comp', 'app', 'rfin', 'rf'): f += r['off'][n]
-    return f
+    return f + list(r['det'])
+
+
+def detector(bounds, layout):
+    """Best-scored RF-DETR balloon of any score (kinds balloon / weakBalloon) holding >= half the block (page px):
+    [score, share of the block inside, balloon area / block area], zeros without one (Swift `detector`)."""
+    area = max(0, bounds[2] - bounds[0]) * max(0, bounds[3] - bounds[1])
+    best = [0.0, 0.0, 0.0]
+    for r in layout:
+        if r['kind'] not in ('balloon', 'weakBalloon'):
+            continue
+        b = r['box']
+        w = min(bounds[2], b[2]) - max(bounds[0], b[0]); h = min(bounds[3], b[3]) - max(bounds[1], b[1])
+        share = max(0, w) * max(0, h) / max(1e-9, area)
+        if share >= 0.5 and r['score'] > best[0]:
+            best = [float(r['score']), share, (b[2] - b[0]) * (b[3] - b[1]) / max(1, area)]
+    return best
 
 
 def box_from(r, o):

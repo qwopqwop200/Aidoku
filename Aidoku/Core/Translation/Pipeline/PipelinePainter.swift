@@ -171,8 +171,8 @@ enum PipelinePainter {
 
     // MARK: - Legibility
 
-    /// Minimum contrast (WCAG ratio) of the painted text against the restored background.
-    static let minimumContrast: CGFloat = 3
+    /// Minimum contrast (WCAG ratio) of the painted text against the restored background (`paintContrast`).
+    static var minimumContrast: CGFloat { PipelineTuning.current.paintContrast }
     /// Width of an added legibility halo (fits the item clip, 2 px outside the frame).
     static func haloWidth(_ fontPixels: CGFloat) -> CGFloat { min(2, max(1, fontPixels * 0.06)) }
 
@@ -207,7 +207,7 @@ enum PipelinePainter {
         guard let background, let text = block.style?.textColor, contrast(text, background) < minimumContrast else {
             return (fill, stroke, width)
         }
-        if let outline = block.style?.strokeColor, width > 0, contrast(outline, text) >= minimumContrast {
+        if let outline = block.style?.strokeColor, width > 0, contrast(outline, text) >= PipelineTuning.current.paintOutlineKeep {
             return (fill, stroke, width)
         }
         func score(_ edge: PipelineRGB) -> CGFloat { 0.85 * contrast(text, edge) + 0.15 * contrast(background, edge) }
@@ -228,9 +228,10 @@ enum PipelinePainter {
             }
             return placed.compactMap { item in
                 guard item.fontPixels.isFinite, item.fontPixels > 0, let block = byID[item.blockID] else { return nil }
-                let style = legibleStyle(block: block, fontPixels: item.fontPixels,
-                                         background: sampledBackground(context, under: item.frame))
-                return PipelinePaintRecord(blockID: item.blockID, fill: style.fill, stroke: style.stroke, strokeWidth: style.strokeWidth)
+                let background = sampledBackground(context, under: item.frame)
+                let style = legibleStyle(block: block, fontPixels: item.fontPixels, background: background)
+                return PipelinePaintRecord(blockID: item.blockID, fill: style.fill, stroke: style.stroke, strokeWidth: style.strokeWidth,
+                                           background: background)
             }
         }
     }
@@ -349,8 +350,8 @@ enum PipelinePainter {
                 let shaped = line(text, font: font, color: color)
                 let width = CGFloat(CTLineGetTypographicBounds(shaped, nil, nil, nil))
                 let top = item.frame.minY + stroke + CGFloat(index) * lineHeight   // this line's ink top
-                // Leading lines start at the frame's left edge (before the condense); other text is centred.
-                let x = leading ? item.frame.midX - (item.frame.width / 2 - stroke) / (item.condense ?? 1) : item.frame.midX - width / 2
+                // Leading lines start at the frame's left edge; other text is centred.
+                let x = leading ? item.frame.minX + stroke : item.frame.midX - width / 2
                 result.append((text, CGPoint(x: x, y: top + size * PipelineLayout.inkAscentEm), shaped))
             }
             return result
@@ -404,12 +405,6 @@ enum PipelinePainter {
             context.translateBy(x: item.frame.midX, y: item.frame.midY)
             context.rotate(by: angle)
             context.translateBy(x: -item.frame.midX, y: -item.frame.midY)
-        }
-        // Condensed lines narrow about the frame centre, after the rotation (CTM calls apply in reverse).
-        if let condense = item.condense, condense > 0, condense != 1 {
-            context.translateBy(x: item.frame.midX, y: 0)
-            context.scaleBy(x: condense, y: 1)
-            context.translateBy(x: -item.frame.midX, y: 0)
         }
         if outline > 0, let strokeColor {
             for run in runs {
