@@ -207,13 +207,13 @@ private extension CGRect {
 /// S4 column merge: vertical blocks set side by side in one balloon as columns of one paragraph become one block.
 /// A pair qualifies when both are vertical non-background text with tops within 0.1 em, heights within 1.5x, line
 /// widths within 1.25x and 0 < gap <= 2.5 em; the paper around the first reaches the second (4-connected flood on
-/// the S4 gray raster within +-14 em, both blocks' lines erased, holes filled) and the flood with the ink closed by 2
-/// cells stays enclosed; and the columns are tight (gap <= 1.1 em) or widely pitched inside the blocks (median line
+/// the S4 gray raster within +-14 em, both blocks' lines erased, holes filled) and the flood with the ink closed by 6
+/// cells stays enclosed; and the columns are tight (gap <= 1.05 em) or widely pitched inside the blocks (median line
 /// pitch >= 1.38 em). Em = the smaller block median line width. Fit on the GT merges of pages 0063/0064/0807/0135,
 /// excluding every other same-balloon pair of the 830 pages.
 extension PipelineGrouping {
     static let columnTop: CGFloat = 0.1, columnHeight: CGFloat = 1.5, columnWidth: CGFloat = 1.25, columnGap: CGFloat = 2.5
-    static let columnTightGap: CGFloat = 1.1, columnWidePitch: CGFloat = 1.38
+    static let columnTightGap: CGFloat = 1.05, columnWidePitch: CGFloat = 1.38, columnClose = 6
 
     static func mergeColumns(_ blocks: [PipelineBlock], raster: PipelineGrayRaster?, pageSize: CGSize,
                              layout: [PipelineLayoutRegion], direction: PipelineReadingDirection) -> [PipelineBlock] {
@@ -282,7 +282,7 @@ extension PipelineGrouping {
     }
 
     /// The paper flood from `a` (both blocks' lines erased) covers more than half of `b`'s cells, and the flood with
-    /// the ink closed by 2 cells does not touch the window edge.
+    /// the ink closed by `columnClose` cells does not touch the window edge.
     static func sharePaper(_ a: PipelineBlock, _ b: PipelineBlock, em: CGFloat, grid: PipelineLearnedInterior.Grid) -> Bool {
         guard let sa = grid.cells(a.bounds), let sb = grid.cells(b.bounds) else { return false }
         let e = max(1, Int((em * grid.sx).rounded(.up)))
@@ -333,7 +333,7 @@ extension PipelineGrouping {
         for y in (sb.y0 - y0)..<(sb.y1 - y0) { for x in (sb.x0 - x0)..<(sb.x1 - x0) { total += 1; if open[y * w + x] { inside += 1 } } }
         guard total > 0, Double(inside) / Double(total) > 0.5 else { return false }
         var closed = dirty
-        for _ in 0..<2 {
+        for _ in 0..<columnClose {
             let prev = closed
             for k in 0..<(w * h) where !prev[k] {
                 let x = k % w, y = k / w
