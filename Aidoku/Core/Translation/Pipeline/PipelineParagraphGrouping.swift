@@ -241,6 +241,9 @@ enum PipelineParagraphGrouping {
                 gap = (b.u0 - a.u1) / w; ov = (min(a.v1, b.v1) - max(a.v0, b.v0)) / max(1, min(a.v1 - a.v0, b.v1 - b.v0))
                 head = abs(b.v0 - a.v0) / w
             }
+            // A line several times thicker than its partner and than the page's lines is detector art (an SFX box):
+            // no GT paragraph mixes lines over 2.72x apart.
+            if wr > 3, max(a.relative, b.relative) > 2 { continue }
             let rankI = c.kind == .next ? gap - outGap[c.i] : 0, rankJ = c.kind == .next ? gap - inGap[c.j] : 0
             let regionsDiffer = !a.regions.isEmpty && !b.regions.isEmpty && a.regions.isDisjoint(with: b.regions)
             let isFallback = fallback.contains(Pair(i: c.i, j: c.j))
@@ -260,7 +263,8 @@ enum PipelineParagraphGrouping {
             let eligible = c.kind != .next || min(rankI, rankJ) <= 0.3 || isFallback
             var p: CGFloat = 1, resolved = isFallback
             if let m = model {
-                let x: [CGFloat] = [gap * w / median, head,
+                // Overlapping boxes have a negative gap the model never saw in training; it would force the join.
+                let x: [CGFloat] = [(c.kind == .overlap ? max(0, gap) : gap) * w / median, head,
                                     sameText ? 1 : 0, a.balloon != nil && a.balloon == b.balloon ? 1 : 0,
                                     a.ends ? 1 : 0, min(a.cjk, b.cjk), max(a.relative, b.relative)]
                 var z = m.bias

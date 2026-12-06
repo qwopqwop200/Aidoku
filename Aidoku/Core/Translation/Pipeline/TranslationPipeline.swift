@@ -271,6 +271,7 @@ enum TranslationPipeline {
                 block.panel = source.panel
                 return block
             }
+            blocks = PipelineRoleFilter.keepingArt(blocks, layout: layout)
         case .failure(let error):
             translateFailed.raise()
             failures.append("s5: \(error)")

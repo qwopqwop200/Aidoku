@@ -81,6 +81,47 @@ enum PipelineRoleFilter {
         }
     }
 
+    /// Art guard (logistic model fit on train folds against GT paragraphs; dev 5 of 18 ghosts kept, 0 GT lost;
+    /// test 5 of 13, 1 lost): translated dialogue or narration that S1 does not see as text (SFX lettering,
+    /// titles, logos, stray art) keeps its source pixels. Features: RF evidence (score x coverage) for sfx,
+    /// text and balloon, log line thickness over the page's translated speech, detected balloon, log(1 +
+    /// characters), mean confidence, narration, log(1 + lines).
+    static let artWeights: [CGFloat] = [0.4213, -4.8491, -0.0153, 0.4167, -0.8789, -2.4527, -1.3656, 0.9817, 0.5378]
+    static let artBias: CGFloat = 4.9744
+    static let artAbove: CGFloat = 0.85
+
+    static func keepingArt(_ blocks: [PipelineBlock], layout: [PipelineLayoutRegion]) -> [PipelineBlock] {
+        func speaks(_ block: PipelineBlock) -> Bool {
+            block.translation != nil && (block.role == .dialogue || block.role == .narration)
+        }
+        func thickness(_ block: PipelineBlock) -> CGFloat { median(block.lines.map { min($0.bounds.width, $0.bounds.height) }) }
+        let page = median(blocks.filter(speaks).map(thickness))
+        func evidence(_ kind: PipelineLayoutKind, _ bounds: CGRect) -> CGFloat {
+            layout.lazy.filter { $0.kind == kind }.map { CGFloat($0.score) * covered(bounds, by: $0.bounds) }.max() ?? 0
+        }
+        return blocks.map { block in
+            guard speaks(block), !block.lines.isEmpty else { return block }
+            let characters = block.sourceText.filter { !$0.isWhitespace }.count
+            let confidence = CGFloat(block.lines.reduce(Float(0)) { $0 + $1.confidence }) / CGFloat(block.lines.count)
+            let x: [CGFloat] = [evidence(.sfx, block.bounds), evidence(.text, block.bounds), evidence(.balloon, block.bounds),
+                                log(max(0.1, thickness(block) / max(1, page))), block.detectedBalloon != nil ? 1 : 0,
+                                log(1 + CGFloat(characters)), confidence, block.role == .narration ? 1 : 0,
+                                log(1 + CGFloat(block.lines.count))]
+            let z = zip(x, artWeights).reduce(artBias) { $0 + $1.0 * $1.1 }
+            guard 1 / (1 + exp(-z)) >= artAbove else { return block }
+            var block = block
+            block.role = .background
+            return block
+        }
+    }
+
+    /// numpy-style median (mean of the two middle values); 0 when empty.
+    static func median(_ values: [CGFloat]) -> CGFloat {
+        let v = values.sorted()
+        guard !v.isEmpty else { return 0 }
+        return v.count % 2 == 1 ? v[v.count / 2] : (v[v.count / 2 - 1] + v[v.count / 2]) / 2
+    }
+
     /// Degrees the first polygon edge lies off the nearest axis (0 for fewer than four points).
     static func tilt(_ polygon: [CGPoint]) -> CGFloat {
         guard polygon.count >= 4 else { return 0 }

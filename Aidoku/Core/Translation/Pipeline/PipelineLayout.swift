@@ -168,6 +168,9 @@ enum PipelineLayout {
             let selected = left > members.count - left
             for index in members where (paintable[index].role == .narration) != selected { placed[index].leading = selected }
         }
+        if tuning.layoutConfine {
+            confine(&placed, paintable, texts: texts, page: page)
+        }
         return placed
     }
 
@@ -1755,5 +1758,144 @@ enum PipelineLayout {
         let x = min(max(rect.minX, page.minX), page.maxX - width)
         let y = min(max(rect.minY, page.minY), page.maxY - height)
         return CGRect(x: x, y: y, width: width, height: height)
+    }
+}
+
+/// Last S9 pass: painted lines stay inside their own detected balloon (the S4b box, or its row spans) and out of
+/// every other block's balloon. A frame that breaks this is re-set at the same size (row spans, then the box),
+/// else moved (text outside balloons), else shrunk step by step down to `confineFloor` x its size.
+extension PipelineLayout {
+    static let confineFloor: CGFloat = 0.6, confineStep: CGFloat = 0.95
+
+    struct BalloonShape {
+        let box: CGRect
+        let rows: PipelineRowSpans?
+
+        func contains(_ rect: CGRect) -> Bool {
+            if box.insetBy(dx: -0.5, dy: -0.5).contains(rect) { return true }
+            guard let rows else { return false }
+            let half = rows.halfWidth(rect.minY, rect.maxY)
+            return half > 0 && max(rows.centre - rect.minX, rect.maxX - rows.centre) <= half + 0.5
+        }
+
+        func touches(_ rect: CGRect) -> Bool {
+            let overlap = rect.intersection(box)
+            if !overlap.isNull, overlap.width > 0.5, overlap.height > 0.5 { return true }
+            guard let rows, rows.step > 0 else { return false }
+            let first = max(0, Int(((rect.minY - rows.top) / rows.step).rounded(.down)))
+            let last = min(rows.halfWidths.count - 1, Int(((rect.maxY - rows.top) / rows.step).rounded(.up)) - 1)
+            guard first <= last else { return false }
+            for i in first...last where rows.halfWidths[i] > 0 {
+                if min(rect.maxX, rows.centre + rows.halfWidths[i]) - max(rect.minX, rows.centre - rows.halfWidths[i]) > 0.5 { return true }
+            }
+            return false
+        }
+    }
+
+    static func shape(_ block: PipelineBlock) -> BalloonShape? {
+        block.detectedBalloon.map { BalloonShape(box: $0, rows: block.rows) }
+    }
+
+    /// The painted area of each line (horizontal) or the whole frame (vertical), stroke included, as the painter sets it.
+    static func paintedLines(_ item: PipelinePlacedText, _ block: PipelineBlock) -> [CGRect] {
+        guard !item.vertical, !item.lines.isEmpty else { return [item.frame] }
+        let size = item.fontPixels, stroke = strokeWidth(for: block, fontPixels: size)
+        let leading = item.leading ?? (block.role == .narration)
+        let font = font(size: size, bold: isBold(block))
+        return item.lines.enumerated().map { index, text in
+            let attributed = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+            let width = CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(attributed), nil, nil, nil))
+            let top = item.frame.minY + stroke + CGFloat(index) * size * lineHeightEm
+            let x = leading ? item.frame.minX + stroke : item.frame.midX - width / 2
+            return CGRect(x: x - stroke, y: top - stroke, width: width + 2 * stroke, height: size * inkHeightEm + 2 * stroke)
+        }
+    }
+
+    static func confine(_ placed: inout [PipelinePlacedText], _ blocks: [PipelineBlock], texts: [MeasuredText], page: CGRect) {
+        let shapes = blocks.map(shape)
+        for index in placed.indices where placed[index].angle == nil {
+            let block = blocks[index], own = shapes[index]
+            // A balloon holding 30% or more of this block's source ink is shared (a sibling the gate caught), not foreign.
+            let lineArea = block.lines.reduce(CGFloat(0)) { $0 + $1.bounds.width * $1.bounds.height }
+            func shares(_ box: CGRect) -> Bool {
+                let inside = block.lines.reduce(CGFloat(0)) { sum, line in
+                    let overlap = line.bounds.intersection(box)
+                    return sum + (overlap.isNull ? 0 : overlap.width * overlap.height)
+                }
+                return lineArea > 0 && inside >= 0.3 * lineArea
+            }
+            let others = shapes.indices.compactMap { other -> BalloonShape? in
+                guard other != index, let shape = shapes[other], shape.box != block.detectedBalloon, !shares(shape.box) else { return nil }
+                return shape
+            }
+            func holds(_ item: PipelinePlacedText) -> Bool {
+                let lines = paintedLines(item, block)
+                if let own, !lines.allSatisfy(own.contains) { return false }
+                return !lines.contains { line in others.contains { $0.touches(line) } }
+            }
+            let current = placed[index]
+            guard !holds(current) else { continue }
+            let frames = placed.indices.filter { $0 != index }.map { placed[$0].bounds }
+            func accepted(_ item: PipelinePlacedText) -> Bool {
+                page.contains(item.frame.insetBy(dx: 0.5, dy: 0.5)) && !intersectsAny(item.frame, frames) && holds(item)
+            }
+            func item(_ fit: Fit, _ frame: CGRect) -> PipelinePlacedText {
+                PipelinePlacedText(blockID: current.blockID, frame: frame, fontPixels: fit.size, vertical: fit.vertical,
+                                   lines: fit.lines, angle: nil, leading: current.leading)
+            }
+            func options(_ size: CGFloat) -> [PipelinePlacedText] {
+                let text = texts[index], stroke = strokeWidth(for: block, fontPixels: size)
+                var result: [PipelinePlacedText] = []
+                if let own {
+                    let centre = CGPoint(x: own.box.midX, y: own.box.midY)
+                    if !current.vertical, let rows = own.rows {
+                        for whole in [true, false] {
+                            if let found = spanFit(text, size: size, rows: rows, centreY: centre.y, stroke: stroke, whole: whole) {
+                                result.append(item(found.fit, CGRect(x: rows.centre - found.fit.extent.width / 2 - stroke, y: found.top - stroke,
+                                                                     width: found.fit.extent.width + 2 * stroke,
+                                                                     height: found.fit.extent.height + 2 * stroke)))
+                            }
+                        }
+                    }
+                    let inner = own.box.insetBy(dx: stroke, dy: stroke)
+                    // The orientation never changes here.
+                    let fit = current.vertical ? verticalFit(text, size: size, height: inner.height) : horizontalFit(text, size: size, width: inner.width)
+                    if fit.extent.width <= inner.width + 0.01 && fit.extent.height <= inner.height + 0.01 {
+                        let kept = compact(fit, text: text, box: own.box, stroke: stroke, sourceHeight: block.bounds.height, wide: true)
+                        result.append(item(kept, frameFor(kept, in: own.box, stroke: stroke, page: page, anchor: centre)))
+                    }
+                    return result
+                }
+                // Outside a balloon: the same wrap scaled, about the current centre, then nudged away in 1/4 em steps.
+                let ratio = size / current.fontPixels
+                let fit = current.vertical
+                    ? verticalFit(text, size: size, height: max(1, (current.frame.height - 2 * strokeWidth(for: block, fontPixels: current.fontPixels)) * ratio))
+                    : horizontalFit(text, size: size, width: max(1, (current.frame.width - 2 * strokeWidth(for: block, fontPixels: current.fontPixels)) * ratio))
+                let width = fit.extent.width + 2 * stroke, height = fit.extent.height + 2 * stroke
+                let base = CGRect(x: current.frame.midX - width / 2, y: current.frame.midY - height / 2, width: width, height: height)
+                result.append(item(fit, base))
+                let step = size / 4
+                for distance in 1...12 {
+                    let d = CGFloat(distance) * step
+                    for (dx, dy) in [(d, 0), (-d, 0), (0, d), (0, -d), (d, d), (-d, d), (d, -d), (-d, -d)] as [(CGFloat, CGFloat)] {
+                        result.append(item(fit, base.offsetBy(dx: dx, dy: dy)))
+                    }
+                }
+                return result
+            }
+            var size = current.fontPixels
+            let lowest = max(floorPixels, current.fontPixels * confineFloor)
+            while size >= lowest - 0.01 {
+                // Among the settings that hold at this size, the fewest bad line breaks (then the first offered).
+                if let found = options(size).filter(accepted).enumerated()
+                    .min(by: { (badBreaks($0.element.lines), $0.offset) < (badBreaks($1.element.lines), $1.offset) })?.element {
+                    placed[index] = found
+                    break
+                }
+                let next = (size * confineStep * 4).rounded(.down) / 4
+                guard next < size else { break }
+                size = next
+            }
+        }
     }
 }

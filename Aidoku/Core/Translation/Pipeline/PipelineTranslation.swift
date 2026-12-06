@@ -268,10 +268,20 @@ struct PipelineTranslationReplay: Sendable {
         let areas = output.map(lineUnion)
         func area(_ r: CGRect) -> CGFloat { r.isNull ? 0 : r.width * r.height }
         func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat { area(a.intersection(b)) }
+        // A legacy region whose text reads clearly as another overlapping block's (a big art box now split off
+        // the speech it was grouped with) is left to that block.
+        let sources = output.map { normalized($0.sourceText) }
+        func readsElsewhere(_ index: Int, _ i: Int) -> Bool {
+            let text = normalized(entries[index].source), own = similarity(sources[i], text)
+            return output.indices.contains { j in
+                j != i && output[j].translation == nil && overlap(entries[index].rect, areas[j]) > 0
+                    && similarity(sources[j], text) >= max(0.5, own + 0.2)
+            }
+        }
         for i in output.indices where output[i].translation == nil {
             let matches = entries.indices.filter { index in
                 !used.contains(index) && area(entries[index].rect) > 0
-                    && overlap(entries[index].rect, areas[i]) >= 0.5 * area(entries[index].rect)
+                    && overlap(entries[index].rect, areas[i]) >= 0.5 * area(entries[index].rect) && !readsElsewhere(index, i)
             }
             guard !matches.isEmpty else { continue }
             used.formUnion(matches)
@@ -282,7 +292,13 @@ struct PipelineTranslationReplay: Sendable {
             let candidates = output.indices.filter { i in
                 output[i].translation == nil && area(areas[i]) > 0 && overlap(rect, areas[i]) >= 0.6 * area(areas[i])
             }
-            guard let best = candidates.max(by: { overlap(rect, areas[$0]) < overlap(rect, areas[$1]) }) else { continue }
+            // The block that reads as the region's text (similarity >= 0.5) first, then the largest overlap.
+            let text = normalized(entries[index].source)
+            func rank(_ i: Int) -> (CGFloat, CGFloat) {
+                let score = similarity(sources[i], text)
+                return (score >= 0.5 ? CGFloat(score) : 0, overlap(rect, areas[i]))
+            }
+            guard let best = candidates.max(by: { rank($0) < rank($1) }) else { continue }
             used.insert(index)
             fill(&output[best], with: [entries[index]])
         }

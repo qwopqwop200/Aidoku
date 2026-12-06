@@ -86,6 +86,8 @@ struct PipelineTuning: Equatable, Sendable {
     var layoutBalloonWide = true
     /// S9: text in a balloon sits at the balloon's vertical centre.
     var layoutBalloonCentre = true
+    /// S9: painted lines stay inside their own balloon and out of other balloons (`PipelineLayout.confine`).
+    var layoutConfine = true
 
     /// The set every stage reads. Written only by the host before any page runs.
     nonisolated(unsafe) static var current = PipelineTuning()
@@ -137,6 +139,7 @@ struct PipelineTuning: Equatable, Sendable {
             "layoutBalloonSpill": Double(layoutBalloonSpill),
             "layoutBalloonWide": layoutBalloonWide ? 1 : 0,
             "layoutBalloonCentre": layoutBalloonCentre ? 1 : 0,
+            "layoutConfine": layoutConfine ? 1 : 0,
         ]
     }
 
@@ -184,6 +187,7 @@ struct PipelineTuning: Equatable, Sendable {
         case "layoutBalloonSpill": layoutBalloonSpill = CGFloat(value)
         case "layoutBalloonWide": layoutBalloonWide = value >= 0.5
         case "layoutBalloonCentre": layoutBalloonCentre = value >= 0.5
+        case "layoutConfine": layoutConfine = value >= 0.5
         default: return false
         }
         return true
