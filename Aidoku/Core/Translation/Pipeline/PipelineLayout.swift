@@ -14,7 +14,7 @@ enum PipelineLayout {
     /// Text outside a balloon may re-wrap this many source em past its lettering box on each side (`widen`),
     /// into a frame at most `outsideGrowth` x as wide as the one it had.
     static let outsideReach: CGFloat = 1
-    static let outsideGrowth: CGFloat = 2.5
+    static let outsideGrowth: CGFloat = 1.5
     /// Least space between two painted frames side by side, in em of the painted size (page 0011: two
     /// columns 2 px, then 25 px apart at 66 px, read as touching).
     static let sideGap: CGFloat = 1
@@ -171,7 +171,50 @@ enum PipelineLayout {
         if tuning.layoutConfine {
             confine(&placed, paintable, texts: texts, page: page)
         }
+        keepOffEdge(&placed, paintable, page: page)
         return placed
+    }
+
+    /// Painted text keeps `edgeGap` em of its painted size clear of the page edge (page 0010: a free line
+    /// widened onto the right edge); a side whose source lettering sat nearer keeps the source's gap.
+    static let edgeGap: CGFloat = 0.5
+    /// The page less `edgeGap` em per side, or less the source's own gap where that is smaller.
+    static func inner(_ page: CGRect, source: CGRect, em: CGFloat) -> CGRect {
+        let m = edgeGap * em
+        let left = page.minX + min(m, max(0, source.minX - page.minX)), right = page.maxX - min(m, max(0, page.maxX - source.maxX))
+        let top = page.minY + min(m, max(0, source.minY - page.minY)), bottom = page.maxY - min(m, max(0, page.maxY - source.maxY))
+        return CGRect(x: left, y: top, width: max(0, right - left), height: max(0, bottom - top))
+    }
+    static func keepOffEdge(_ placed: inout [PipelinePlacedText], _ blocks: [PipelineBlock], page: CGRect) {
+        func area(_ a: CGRect, _ b: CGRect) -> CGFloat { let i = a.intersection(b); return i.isNull ? 0 : i.width * i.height }
+        for index in placed.indices where placed[index].angle == nil && blocks[index].detectedBalloon == nil {
+            let frame = placed[index].frame, em = placed[index].fontPixels
+            let room = inner(page, source: blocks[index].bounds, em: placed[index].fontPixels)
+            let left = room.minX, right = room.maxX, top = room.minY, bottom = room.maxY
+            func shift(_ low: CGFloat, _ high: CGFloat, _ from: CGFloat, _ to: CGFloat) -> CGFloat {
+                guard to - from <= high - low else { return 0 }
+                return from < low ? low - from : to > high ? high - to : 0
+            }
+            let dx = shift(left, right, frame.minX, frame.maxX), dy = shift(top, bottom, frame.minY, frame.maxY)
+            guard dx != 0 || dy != 0 else { continue }
+            // Other frames count with half an em around them, so the move does not set two frames touching.
+            let others = placed.indices.filter { $0 != index }.map { placed[$0].bounds.insetBy(dx: -em / 2, dy: -em / 4) }
+            let foreign = blocks.indices.filter { $0 != index }.compactMap { blocks[$0].detectedBalloon }
+                .filter { $0 != blocks[index].detectedBalloon }
+            func cost(_ rect: CGRect) -> (CGFloat, CGFloat, CGFloat) {
+                (others.map { area(rect, $0) }.reduce(0, +), foreign.map { area(rect, $0) }.reduce(0, +),
+                 blocks[index].detectedBalloon.map { rect.width * rect.height - area(rect, $0) } ?? 0)
+            }
+            let now = cost(frame)
+            // The whole way, else part of it, without landing more on other frames, balloons or out of its own.
+            for share in [1, 0.75, 0.5, 0.25] as [CGFloat] {
+                let moved = frame.offsetBy(dx: dx * share, dy: dy * share), after = cost(moved)
+                if after.0 <= now.0 + 0.5, after.1 <= now.1 + 0.5, after.2 <= now.2 + 0.5 {
+                    placed[index].frame = moved
+                    break
+                }
+            }
+        }
     }
 
     /// Pairs that share a start line once `alignStarts`/`alignStacks` run (top within 0.1 em, or edge for stacks).
@@ -405,7 +448,10 @@ enum PipelineLayout {
             // the band's free run), and the x its centre aims for.
             func room(_ i: Int, _ height: CGFloat) -> ClosedRange<CGFloat> {
                 let index = row[i], frame = placed[index].frame
-                guard let balloon = blocks[index].detectedBalloon else { return min(left, frame.minX)...max(right, frame.maxX) }
+                guard let balloon = blocks[index].detectedBalloon else {
+                    let edge = inner(page, source: blocks[index].bounds, em: placed[index].fontPixels)
+                    return min(max(left, edge.minX), frame.minX)...max(min(right, edge.maxX), frame.maxX)
+                }
                 let half = balloonSpan(balloon, height: height, margin: balloonMargin * placed[index].fontPixels) / 2
                 return min(balloon.midX - half, frame.minX)...max(balloon.midX + half, frame.maxX)
             }
@@ -535,7 +581,7 @@ enum PipelineLayout {
                     [blocks[other].bounds] + (blocks[other].detectedBalloon.map { [$0] } ?? [])
                 }
                 let wide = lettering.insetBy(dx: -reach, dy: 0).intersection(block.panel.map { $0.union(lettering) } ?? page)
-                    .intersection(page)
+                    .intersection(inner(page, source: block.bounds, em: current.fontPixels).union(lettering))
                 box = clipExpansion(original: lettering, expanded: wide, obstacles: blocked)
                 // No wider than `outsideGrowth` x the frame it had, about that frame's centre.
                 let most = current.frame.width * outsideGrowth
