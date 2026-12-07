@@ -11,6 +11,8 @@ enum PipelineLayout {
     /// A one-line source that has to wrap grows no larger than this x its source size (the balloon cap is
     /// for text that keeps its shape; a title broken into lines at 1.35x reads as a different line).
     static let oneLineWrapCap: CGFloat = 1.05
+    /// Shortest word (graphemes) a family re-fit may split between syllables to keep the family's size.
+    static let splitWordLength = 5
     /// Text outside a balloon may re-wrap this many source em past its lettering box on each side (`widen`),
     /// into a frame at most `outsideGrowth` x as wide as the one it had.
     static let outsideReach: CGFloat = 1
@@ -105,8 +107,28 @@ enum PipelineLayout {
                 size.map { _ in max(min(plan.caps[group[0]], PipelineCohort.minimumPixels), (plan.caps[group[0]] * scale * 4).rounded(.down) / 4) }
             }
         }
+        // Words of `splitWordLength` graphemes or more may split when that keeps a family's size.
+        func splits(_ index: Int) -> Bool {
+            texts[index].paragraphs.joined().contains { $0.characters.count >= splitWordLength }
+        }
         for (number, (cohort, family)) in zip(plan.cohorts, sizes).enumerated() {
             guard var size = family else { continue }
+            // A member held below the family size by a word too long for its balloon splits that word (between
+            // syllables) rather than pull the whole family down to it (page 0028: one 7-syllable word).
+            for index in cohort where placed[index].fontPixels < size - 0.01 && splits(index) && texts[index].widestWord * size / referenceSize
+                > placed[index].frame.width {
+                let others = frames.enumerated().compactMap { $0.offset != index ? $0.element : nil }
+                for context in [Array(frames[..<index]), others] {
+                    let result = placeBlock(paintable[index], text: texts[index], page: page, obstacles: obstacles(index, context),
+                                            placedFrames: context, source: plan.sources[index], cap: plan.caps[index], limit: size,
+                                            splitWords: true)
+                    if result.fontPixels > placed[index].fontPixels + 0.01, !intersectsAny(result.bounds, others) {
+                        placed[index] = result
+                        frames[index] = result.bounds
+                        break
+                    }
+                }
+            }
             // A re-fit can land below the family size; the family then follows its smallest member (3 more rounds).
             for round in 0..<4 {
                 if round > 0 {
@@ -126,8 +148,14 @@ enum PipelineLayout {
                 for index in cohort where placed[index].fontPixels > size + 0.01 {
                     let others = frames.enumerated().compactMap { $0.offset != index ? $0.element : nil }
                     for context in [Array(frames[..<index]), others] {
-                        let result = placeBlock(paintable[index], text: texts[index], page: page, obstacles: obstacles(index, context),
+                        var result = placeBlock(paintable[index], text: texts[index], page: page, obstacles: obstacles(index, context),
                                                 placedFrames: context, source: plan.sources[index], cap: plan.caps[index], limit: size)
+                        if result.fontPixels < size - 0.01, splits(index) {
+                            let split = placeBlock(paintable[index], text: texts[index], page: page, obstacles: obstacles(index, context),
+                                                   placedFrames: context, source: plan.sources[index], cap: plan.caps[index], limit: size,
+                                                   splitWords: true)
+                            if split.fontPixels > result.fontPixels + 0.01 { result = split }
+                        }
                         if result.fontPixels <= placed[index].fontPixels, !intersectsAny(result.bounds, others) {
                             placed[index] = result
                             frames[index] = result.bounds
@@ -347,10 +375,11 @@ enum PipelineLayout {
         }
     }
 
-    /// Width of the widest rectangle `height` tall, `margin` inside, centred in the ellipse inscribed in `balloon`.
+    /// Width of the widest rectangle `height` tall, `margin` inside, centred in the `balloonRoundness` superellipse
+    /// inscribed in `balloon` (fuller than an ellipse: lines run wider across a balloon, page 0028).
     static func balloonSpan(_ balloon: CGRect, height: CGFloat, margin: CGFloat) -> CGFloat {
         let t = min(1, (height + 2 * margin) / max(balloon.height, 1))
-        return max(0, balloon.width * (1 - t * t).squareRoot() - 2 * margin)
+        return max(0, balloon.width * pow(1 - pow(t, balloonRoundness), 1 / balloonRoundness) - 2 * margin)
     }
 
     /// Every corner of `frame` lies inside the `balloonRoundness` superellipse inscribed in `balloon`, `margin` in from it.
@@ -1434,20 +1463,22 @@ enum PipelineLayout {
     /// otherwise it may touch them (never overlap).
     private static func placeBlock(_ block: PipelineBlock, text: MeasuredText, page: CGRect, obstacles: [CGRect],
                                    placedFrames: [CGRect], source: CGFloat, cap: CGFloat,
-                                   limit: CGFloat? = nil, balloons: [CGRect] = [], spill: Bool = false) -> PipelinePlacedText {
+                                   limit: CGFloat? = nil, balloons: [CGRect] = [], spill: Bool = false,
+                                   splitWords: Bool = false) -> PipelinePlacedText {
         let gap = PipelineTuning.current.layoutFrameGap * source
         let tight = placeBlockOnce(block, text: text, page: page, obstacles: obstacles, placedFrames: placedFrames,
-                                   source: source, cap: cap, limit: limit, balloons: balloons, spill: spill)
+                                   source: source, cap: cap, limit: limit, balloons: balloons, spill: spill, splitWords: splitWords)
         guard gap > 0, !placedFrames.isEmpty else { return tight }
         let spaced = placeBlockOnce(block, text: text, page: page, obstacles: obstacles,
                                     placedFrames: placedFrames.map { $0.insetBy(dx: -gap, dy: -gap) },
-                                    source: source, cap: cap, limit: limit, balloons: balloons, spill: spill)
+                                    source: source, cap: cap, limit: limit, balloons: balloons, spill: spill, splitWords: splitWords)
         return spaced.fontPixels >= tight.fontPixels - 0.01 ? spaced : tight
     }
 
     private static func placeBlockOnce(_ block: PipelineBlock, text: MeasuredText, page: CGRect, obstacles: [CGRect],
                                        placedFrames: [CGRect], source: CGFloat, cap: CGFloat,
-                                       limit: CGFloat? = nil, balloons: [CGRect] = [], spill allowed: Bool = false) -> PipelinePlacedText {
+                                       limit: CGFloat? = nil, balloons: [CGRect] = [], spill allowed: Bool = false,
+                                       splitWords: Bool = false) -> PipelinePlacedText {
         // `cap` sets the box rules (stroke, tall-paragraph width); `limit` only lowers the largest size,
         // so a family re-fit below the cap keeps the box its first fit had.
         var maximum = min(cap, limit ?? cap)
@@ -1482,7 +1513,7 @@ enum PipelineLayout {
             // lower `limit` makes the same choice as the first fit (a family re-fit never shrinks further).
             let widest = text.widestWord
             let free = maximum < cap ? largestFit(text, box: inner, vertical: false, minimum: floorPixels, maximum: cap) ?? horizontal : horizontal
-            if widest > 0, free.lines.count > 1 {
+            if widest > 0, free.lines.count > 1, !splitWords {
                 let whole = inner.width * widthSlack * referenceSize / widest
                 if whole < free.size, whole >= max(floorPixels, free.size * wholeWordRatio),
                    let unsplit = largestFit(text, box: inner, vertical: false, minimum: floorPixels, maximum: min(whole, maximum)) {
