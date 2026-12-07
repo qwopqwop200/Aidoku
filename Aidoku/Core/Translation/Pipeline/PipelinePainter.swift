@@ -63,7 +63,9 @@ enum PipelinePainter {
             let font = fonts[key] ?? PipelineLayout.font(size: item.fontPixels, bold: bold)
             fonts[key] = font
             // Sampled before any text is drawn, so every job reads the restored background.
-            let paint = legible(block: block, fontPixels: item.fontPixels, background: sampledBackground(context, under: item.frame))
+            let samples = sampledColours(context, under: item.frame)
+            let paint = legible(block: block, fontPixels: item.fontPixels, background: sampledBackground(context, under: item.frame),
+                                samples: samples)
             return Job(item: item, block: block, font: font, clip: item.bounds.insetBy(dx: -2, dy: -2).intersection(page),
                        paint: paint)
         }
@@ -175,6 +177,8 @@ enum PipelinePainter {
     static var minimumContrast: CGFloat { PipelineTuning.current.paintContrast }
     /// Width of an added legibility halo (fits the item clip, 2 px outside the frame).
     static func haloWidth(_ fontPixels: CGFloat) -> CGFloat { min(2, max(1, fontPixels * 0.06)) }
+    /// Share of the frame's samples on low-contrast ground that earns the text an outline.
+    static let mixedShare: CGFloat = 0.1
 
     static func luminance(_ rgb: PipelineRGB) -> CGFloat {
         func linear(_ value: UInt8) -> CGFloat {
@@ -192,27 +196,35 @@ enum PipelinePainter {
     /// The source style made legible on `background`: low-contrast text without a source outline that
     /// separates it from its fill gets the black or white outline that best separates fill (0.85) and
     /// background (0.15). A source outline is the artist's choice for that background and is kept.
-    static func legible(block: PipelineBlock, fontPixels: CGFloat, background: PipelineRGB?) -> Paint {
-        let style = legibleStyle(block: block, fontPixels: fontPixels, background: background)
+    static func legible(block: PipelineBlock, fontPixels: CGFloat, background: PipelineRGB?, samples: [PipelineRGB] = []) -> Paint {
+        let style = legibleStyle(block: block, fontPixels: fontPixels, background: background, samples: samples)
         return Paint(fill: color(style.fill), stroke: style.stroke.map(color), strokeWidth: style.strokeWidth)
     }
 
     /// `legible` in sRGB bytes (without a style: black text with a white outline).
-    static func legibleStyle(block: PipelineBlock, fontPixels: CGFloat,
-                             background: PipelineRGB?) -> (fill: PipelineRGB, stroke: PipelineRGB?, strokeWidth: CGFloat) {
+    static func legibleStyle(block: PipelineBlock, fontPixels: CGFloat, background: PipelineRGB?,
+                             samples: [PipelineRGB] = []) -> (fill: PipelineRGB, stroke: PipelineRGB?, strokeWidth: CGFloat) {
         let black = PipelineRGB(r: 0, g: 0, b: 0), white = PipelineRGB(r: 255, g: 255, b: 255)
         let fill = block.style?.textColor ?? black
         let stroke = block.style == nil ? white : block.style?.strokeColor
         let width = PipelineLayout.strokeWidth(for: block, fontPixels: fontPixels)
-        guard let background, let text = block.style?.textColor, contrast(text, background) < minimumContrast else {
-            return (fill, stroke, width)
+        guard var background, let text = block.style?.textColor else { return (fill, stroke, width) }
+        let mixed = contrast(text, background) >= minimumContrast
+        if mixed {
+            // Part of the frame on low-contrast ground (text run over dark art from a light plate) counts as that
+            // ground when it is at least `mixedShare` of the samples (page 0146: black text half over dark art).
+            let low = samples.filter { contrast(text, $0) < minimumContrast }
+            guard !samples.isEmpty, CGFloat(low.count) >= mixedShare * CGFloat(samples.count) else { return (fill, stroke, width) }
+            func median(_ values: [UInt8]) -> UInt8 { values.sorted()[values.count / 2] }
+            background = PipelineRGB(r: median(low.map(\.r)), g: median(low.map(\.g)), b: median(low.map(\.b)))
         }
         if let outline = block.style?.strokeColor, width > 0, contrast(outline, text) >= PipelineTuning.current.paintOutlineKeep {
             return (fill, stroke, width)
         }
         func score(_ edge: PipelineRGB) -> CGFloat { 0.85 * contrast(text, edge) + 0.15 * contrast(background, edge) }
         let edge = score(black) >= score(white) ? black : white
-        return (fill, edge, max(width, haloWidth(fontPixels)))
+        // A partly covered frame takes the widest halo the clip holds: its ground changes under the line.
+        return (fill, edge, max(width, mixed ? 2 : haloWidth(fontPixels)))
     }
 
     /// What `paint(pixels:)` will paint each placed block with over the restored background in `pixels`
@@ -229,7 +241,8 @@ enum PipelinePainter {
             return placed.compactMap { item in
                 guard item.fontPixels.isFinite, item.fontPixels > 0, let block = byID[item.blockID] else { return nil }
                 let background = sampledBackground(context, under: item.frame)
-                let style = legibleStyle(block: block, fontPixels: item.fontPixels, background: background)
+                let style = legibleStyle(block: block, fontPixels: item.fontPixels, background: background,
+                                         samples: sampledColours(context, under: item.frame))
                 return PipelinePaintRecord(blockID: item.blockID, fill: style.fill, stroke: style.stroke, strokeWidth: style.strokeWidth,
                                            background: background)
             }
@@ -238,8 +251,16 @@ enum PipelinePainter {
 
     /// Median colour of a 5 x 5 sample grid under `frame` in the (opaque, top-row-first) bitmap.
     static func sampledBackground(_ context: CGContext, under frame: CGRect) -> PipelineRGB? {
+        let samples = sampledColours(context, under: frame)
+        guard !samples.isEmpty else { return nil }
+        func median(_ values: [UInt8]) -> UInt8 { values.sorted()[values.count / 2] }
+        return PipelineRGB(r: median(samples.map(\.r)), g: median(samples.map(\.g)), b: median(samples.map(\.b)))
+    }
+
+    /// The 5 x 5 sample grid under `frame`.
+    static func sampledColours(_ context: CGContext, under frame: CGRect) -> [PipelineRGB] {
         guard let data = context.data, context.bitsPerPixel == 32, frame.width >= 1, frame.height >= 1,
-              frame.minX.isFinite, frame.minY.isFinite else { return nil }
+              frame.minX.isFinite, frame.minY.isFinite else { return [] }
         let bytes = data.assumingMemoryBound(to: UInt8.self), stride = context.bytesPerRow
         var r: [UInt8] = [], g: [UInt8] = [], b: [UInt8] = []
         for i in 0..<5 {
@@ -251,9 +272,7 @@ enum PipelinePainter {
                 r.append(bytes[offset]); g.append(bytes[offset + 1]); b.append(bytes[offset + 2])
             }
         }
-        guard !r.isEmpty else { return nil }
-        func median(_ values: [UInt8]) -> UInt8 { values.sorted()[values.count / 2] }
-        return PipelineRGB(r: median(r), g: median(g), b: median(b))
+        return zip(zip(r, g), b).map { PipelineRGB(r: $0.0, g: $0.1, b: $1) }
     }
 
     /// Each context is used by exactly one concurrent iteration.

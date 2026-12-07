@@ -87,6 +87,8 @@ struct PipelineBlock: Sendable, Codable, Equatable {
     /// S4b gate's call with the side model's interior when that model runs. `balloon` is instead the lettering
     /// box every block gets, text outside balloons included.
     var detectedBalloon: CGRect? = nil
+    /// S9 only: a single narration column on an all-narration page stays a vertical column (page 0099).
+    var keepsColumn: Bool? = nil
 }
 
 /// Symmetric clean spans about `centre` (page x) for rows `top + i * step` (page px).
