@@ -545,7 +545,7 @@ enum PipelineLayout {
             }
         }
         if tuning.layoutGrow {
-            grow(&placed, paintable, texts: texts, plan: plan, page: page, obstacles: { obstacles($0, []) })
+            grow(&placed, paintable, texts: texts, plan: plan, page: page, obstacles: { obstacles($0, []) }, relief: relief)
         }
         if tuning.layoutBalloonSpill > 0 {
             spill(&placed, paintable, texts: texts, plan: plan, page: page, obstacles: { obstacles($0, []) },
@@ -975,7 +975,7 @@ enum PipelineLayout {
     /// apart (`separate`, across then along) inside their own balloons. The first step where every member
     /// reaches the size and no two frames overlap is kept.
     static func grow(_ placed: inout [PipelinePlacedText], _ blocks: [PipelineBlock], texts: [MeasuredText],
-                     plan: PipelineCohort.Plan, page: CGRect, obstacles: (Int) -> [CGRect], between: Bool = false) {
+                     plan: PipelineCohort.Plan, page: CGRect, obstacles: (Int) -> [CGRect], relief: Bool = false, between: Bool = false) {
         let inFamily = Set(plan.cohorts.joined())
         let groups = plan.cohorts + blocks.indices.filter { !inFamily.contains($0) }.map { [$0] }
         func clear(_ frames: [PipelinePlacedText]) -> Bool {
@@ -1000,6 +1000,14 @@ enum PipelineLayout {
                         let again = placeBlock(blocks[index], text: texts[index], page: page, obstacles: obstacles(index), placedFrames: [],
                                                source: plan.sources[index], cap: plan.caps[index], limit: candidate, flatSpans: true)
                         if again.fontPixels > result.fontPixels + 0.01 { result = again }
+                    }
+                    // With `relief`, a family member whose lines already split a word may split words at a step up to 1.1x its
+                    // source size (page 0408: whole words held a flattened column at 41 px in its own 193 px balloon).
+                    if relief, group.count > 1, result.fontPixels < candidate - 0.01, candidate <= 1.1 * plan.sources[index],
+                       splitsWord(placed[index].lines, texts[index]) {
+                        let split = placeBlock(blocks[index], text: texts[index], page: page, obstacles: obstacles(index), placedFrames: [],
+                                               source: plan.sources[index], cap: plan.caps[index], limit: candidate, splitWords: true)
+                        if split.fontPixels > result.fontPixels + 0.01 { result = split }
                     }
                     // Between steps no member breaks off a one-letter line it did not have.
                     guard result.fontPixels >= candidate - 0.01, result.angle == nil, !whole || !loneLetter(result) || loneLetter(placed[index]) else {
@@ -1060,6 +1068,12 @@ enum PipelineLayout {
                 }
             }
         }
+    }
+
+    /// Lines holding more words than the text: a word was broken between them.
+    static func splitsWord(_ lines: [String], _ text: MeasuredText) -> Bool {
+        let words = text.paragraphs.joined().reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
+        return lines.reduce(0) { $0 + $1.split(whereSeparator: \.isWhitespace).count } > words
     }
 
     /// Frames side by side closer than `sideGap` em of their painted size move apart sideways, never re-wrapping:
