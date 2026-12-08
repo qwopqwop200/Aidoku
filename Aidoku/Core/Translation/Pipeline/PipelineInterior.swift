@@ -569,6 +569,7 @@ enum PipelineLearnedInterior {
             block.balloon = grid.rect(box)
             block.detectedBalloon = block.balloon
             block.rows = item.component.flatMap { rows($0, box: box, grid: grid) }
+            block.ground = ground(grid, source: item.source, box: box).map { grid.rect($0) }
             return block
         }
     }
@@ -636,6 +637,29 @@ enum PipelineLearnedInterior {
             for k in [0, 2, 3, 4] { x += offsets[k] }
             return x + detector
         }
+    }
+
+    /// `PipelineBlock.ground`: per side, over the middle half of the source rows, each row's run of cells within 48 gray
+    /// levels of the first toned (96...170) cell past the source (up to 2 cells of letter edge skipped); in >= 75% of
+    /// the rows, the median run end, when past `box` (page 0305: the box ends 37 px short of a gray balloon's edge).
+    static func ground(_ grid: Grid, source s: Box, box: Box) -> Box? {
+        let quarter = (s.y1 - s.y0) / 4
+        guard quarter >= 2 else { return nil }
+        func reach(_ side: Int) -> Int? {
+            var ends: [Int] = []
+            for y in (s.y0 + quarter)..<(s.y1 - quarter) {
+                var x = side > 0 ? s.x1 : s.x0 - 1, skipped = 0
+                while skipped < 2, x >= 0, x < grid.width, !(96...170).contains(grid.gray(x, y)) { x += side; skipped += 1 }
+                guard x >= 0, x < grid.width, (96...170).contains(grid.gray(x, y)) else { continue }
+                let tone = grid.gray(x, y)
+                while x >= 0, x < grid.width, abs(grid.gray(x, y) - tone) <= 48 { x += side }
+                ends.append(side > 0 ? x : x + 1)
+            }
+            guard Double(ends.count) >= 0.75 * Double(s.y1 - s.y0 - 2 * quarter) else { return nil }
+            return ends.sorted()[ends.count / 2]
+        }
+        let left = min(box.x0, reach(-1) ?? box.x0), right = max(box.x1, reach(1) ?? box.x1)
+        return left < box.x0 || right > box.x1 ? (left, box.y0, right, box.y1) : nil
     }
 
     /// `Item.detector` (page pixels; the first of equal scores wins).

@@ -268,6 +268,7 @@ enum TranslationPipeline {
                 block.balloon = source.balloon
                 block.detectedBalloon = source.detectedBalloon
                 block.rows = source.rows
+                block.ground = source.ground
                 block.panel = source.panel
                 return block
             }

@@ -123,6 +123,57 @@ enum PipelineLayout {
     // MARK: - Contract
 
     static func place(_ blocks: [PipelineBlock], pageSize: CGSize) -> [PipelinePlacedText] {
+        // A block set below its family's last step that fills its detected box takes the box out to its toned ground
+        // (`ground`) on each side it fills, clear of other text and boxes (page 0305: a gray balloon's box 37 px short
+        // held 14 blocks at 45.5 px). Kept where no block ends smaller and one ends larger.
+        let plain = settle(blocks, pageSize: pageSize)
+        let page = CGRect(origin: .zero, size: pageSize)
+        let before = Dictionary(plain.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
+        let paintable = blocks.filter(isPaintable)
+        let plan = PipelineCohort.plan(paintable, sources: paintable.map(sourcePixels), capRatio: { capRatio($0) }, floor: floorPixels)
+        var lastStep: [Int: CGFloat] = [:]
+        for cohort in plan.cohorts { for member in cohort { lastStep[paintable[member].id] = (plan.caps[member] * PipelineCohort.steps.last! * 4).rounded(.down) / 4 } }
+        var widened = blocks
+        for index in blocks.indices {
+            let block = blocks[index]
+            guard let ground = block.ground, let box = block.detectedBalloon, let item = before[block.id], !item.vertical, item.angle == nil,
+                  let last = lastStep[block.id], item.fontPixels < last - 0.01 else { continue }
+            let em = item.fontPixels
+            let others = blocks.indices.filter { $0 != index }.flatMap { [blocks[$0].bounds] + (blocks[$0].detectedBalloon.map { [$0] } ?? []) }
+                .filter { $0 != box }
+            var grown = box
+            if ground.maxX > box.maxX, item.frame.maxX >= box.maxX - 0.5 * em {
+                let wide = CGRect(x: grown.minX, y: grown.minY, width: ground.maxX - grown.minX, height: grown.height)
+                if !intersectsAny(wide, others) { grown = wide }
+            }
+            if ground.minX < box.minX, item.frame.minX <= box.minX + 0.5 * em {
+                let wide = CGRect(x: ground.minX, y: grown.minY, width: grown.maxX - ground.minX, height: grown.height)
+                if !intersectsAny(wide, others) { grown = wide }
+            }
+            guard grown != box else { continue }
+            widened[index].balloon = grown
+            widened[index].detectedBalloon = grown
+        }
+        guard widened != blocks else { return plain }
+        let wide = settle(widened, pageSize: pageSize)
+        let after = Dictionary(wide.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
+        guard before.keys.sorted() == after.keys.sorted(), before.allSatisfy({ after[$0.key]! >= $0.value.fontPixels - 0.01 }),
+              before.contains(where: { after[$0.key]! > $0.value.fontPixels + 0.01 }) else { return plain }
+        // Nor where a block breaks off a one-letter line it did not have (page 0502: 54 px left two balloons a lone syllable).
+        let lone = { (item: PipelinePlacedText) in item.lines.count >= 2 && item.lines.contains { $0.filter { $0 != " " }.count < 2 } }
+        if wide.contains(where: { item in lone(item) && !(before[item.blockID].map(lone) ?? false) }) { return plain }
+        // Nor where text outside a box comes within 0.5 em of another block's box it kept clear of (page 0746).
+        let boxes = widened.compactMap(\.detectedBalloon)
+        for item in wide {
+            guard let block = widened.first(where: { $0.id == item.blockID }), block.detectedBalloon == nil, let old = before[item.blockID] else { continue }
+            let near = item.frame.insetBy(dx: -0.5 * item.fontPixels, dy: -0.5 * item.fontPixels)
+            let was = old.frame.insetBy(dx: -0.5 * old.fontPixels, dy: -0.5 * old.fontPixels)
+            if boxes.contains(where: { $0.intersects(near) && !$0.intersects(was) }) { return plain }
+        }
+        return wide
+    }
+
+    private static func settle(_ blocks: [PipelineBlock], pageSize: CGSize) -> [PipelinePlacedText] {
         // Family members splitting words (`splitGain`) are kept only where some block ends larger and none smaller, frames
         // level before stay level (page 0169: one taller column rose off its row) and no block gains more than one line
         // (pages 0267, 0355: split into a column of two-letter lines).
