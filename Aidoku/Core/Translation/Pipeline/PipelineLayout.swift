@@ -628,13 +628,21 @@ enum PipelineLayout {
         spaceApart(&placed, paintable, sources: plan.sources, page: page)
         // Last: a shared line can set two frames side by side in the wrong order (reading order wins).
         keepReadingOrder(&placed, paintable, page: page)
-        // One alignment per cohort: the majority of its horizontal members (narration left, else centre).
-        for cohort in plan.cohorts {
-            let members = cohort.filter { !placed[$0].vertical }
-            guard members.count > 1 else { continue }
-            let left = members.filter { paintable[$0].role == .narration }.count
-            let selected = left > members.count - left
-            for index in members where (paintable[index].role == .narration) != selected { placed[index].leading = selected }
+        // Every horizontal line is centred, narration included, except a left-set source: two or more horizontal
+        // source lines starting together (within half a line height) and ending ragged keep that left start
+        // (page 0392: two lines of one caption, set like the one-line captions of page 0692).
+        for index in placed.indices where !placed[index].vertical { placed[index].leading = false }
+        for index in placed.indices where !placed[index].vertical && placed[index].angle == nil && placed[index].lines.count >= 2 {
+            let lines = paintable[index].lines
+            guard !paintable[index].vertical, lines.count >= 2 else { continue }
+            let tolerance = lines.map(\.bounds.height).sorted()[lines.count / 2] / 2
+            let starts = lines.map(\.bounds.minX), ends = lines.map(\.bounds.maxX)
+            guard starts.max()! - starts.min()! <= tolerance, ends.max()! - ends.min()! > tolerance else { continue }
+            placed[index].leading = true
+            var frame = placed[index].frame
+            frame.origin.x = min(max(paintable[index].bounds.minX, page.minX), page.maxX - frame.width)
+            let others = placed.indices.filter { $0 != index }.map { placed[$0].bounds }
+            if !intersectsAny(frame, others) { placed[index].frame = frame }
         }
         if tuning.layoutConfine { confine(&placed, paintable, texts: texts, page: page) }
         relevel(&placed, paintable, texts: texts, page: page, lines: tops, tops: lineTops)
