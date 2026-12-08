@@ -630,11 +630,12 @@ enum PipelineLayout {
         keepReadingOrder(&placed, paintable, page: page)
         // Every horizontal line is centred, narration included, except a left-set source: two or more horizontal
         // source lines starting together (within half a line height) and ending ragged keep that left start
-        // (page 0392: two lines of one caption, set like the one-line captions of page 0692).
+        // (page 0392: two lines of one caption, set like the one-line captions of page 0692). Text in a detected
+        // balloon stays centred (page 0463).
         for index in placed.indices where !placed[index].vertical { placed[index].leading = false }
         for index in placed.indices where !placed[index].vertical && placed[index].angle == nil && placed[index].lines.count >= 2 {
             let lines = paintable[index].lines
-            guard !paintable[index].vertical, lines.count >= 2 else { continue }
+            guard !paintable[index].vertical, paintable[index].detectedBalloon == nil, lines.count >= 2 else { continue }
             let tolerance = lines.map(\.bounds.height).sorted()[lines.count / 2] / 2
             let starts = lines.map(\.bounds.minX), ends = lines.map(\.bounds.maxX)
             guard starts.max()! - starts.min()! <= tolerance, ends.max()! - ends.min()! > tolerance else { continue }
@@ -1398,12 +1399,17 @@ enum PipelineLayout {
             guard !balloon.isNull, let first = members.first else { continue }
             let union = members.dropFirst().reduce(placed[first].frame) { $0.union(placed[$1].frame) }
             guard union.height <= balloon.height else { continue }
+            // Centred across too where the text is upright and fits the balloon's width (page 0631: a two-line
+            // frame 31 px right of its balloon's centre); else, or where that lands on other text, only up or down.
             let dy = balloon.midY - union.midY
-            guard abs(dy) > 0.5 else { continue }
+            let dx = union.width <= balloon.width && members.allSatisfy({ !placed[$0].vertical }) ? balloon.midX - union.midX : 0
             let others = placed.indices.filter { !members.contains($0) }.map { placed[$0].bounds }
-            let moved = members.map { placed[$0].frame.offsetBy(dx: 0, dy: dy) }
-            guard moved.allSatisfy({ page.contains($0.insetBy(dx: 0.5, dy: 0.5)) && !intersectsAny($0, others) }) else { continue }
-            for (member, frame) in zip(members, moved) { placed[member].frame = frame }
+            for (sx, sy) in [(dx, dy), (0, dy)] where abs(sx) > 0.5 || abs(sy) > 0.5 {
+                let moved = members.map { placed[$0].frame.offsetBy(dx: sx, dy: sy) }
+                guard moved.allSatisfy({ page.contains($0.insetBy(dx: 0.5, dy: 0.5)) && !intersectsAny($0, others) }) else { continue }
+                for (member, frame) in zip(members, moved) { placed[member].frame = frame }
+                break
+            }
         }
     }
 

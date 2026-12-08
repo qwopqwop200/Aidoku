@@ -603,10 +603,17 @@ struct PipelineStageTests {
 
     @Test func stackedVerticalSourceSwitchesToColumns() {
         let page = CGSize(width: 1000, height: 1400)
+        // A dialogue column is set across even where its box is a tall thin column (pages 0002, 0083).
         let narrow = PipelineLayout.place([verticalBlock(CGRect(x: 100, y: 100, width: 60, height: 600), "「날뛰지 마! 뭐야」")],
                                     pageSize: page)
-        #expect(narrow[0].vertical)
-        #expect(narrow[0].frame.width <= 64 && narrow[0].frame.height <= 604)
+        #expect(!narrow[0].vertical)
+        // A lone thin narration column on a page of narration only stays one column (page 0099).
+        var column = verticalBlock(CGRect(x: 100, y: 100, width: 60, height: 600), "「날뛰지 마! 뭐야」")
+        column.role = .narration
+        column.lines = [PipelineLine(polygon: [], bounds: column.bounds, vertical: true, detectionScore: 1)]
+        let prose = PipelineLayout.place([column], pageSize: page)
+        #expect(prose[0].vertical)
+        #expect(prose[0].frame.width <= 64)
         // A wide box keeps horizontal Korean.
         let wide = PipelineLayout.place([verticalBlock(CGRect(x: 100, y: 100, width: 300, height: 600), "「날뛰지 마! 뭐야」")],
                                   pageSize: page)
@@ -977,14 +984,14 @@ struct PipelineStageTests {
         #expect(PipelineLayout.MeasuredText.couples("할", "수") && PipelineLayout.MeasuredText.couples("몇", "번"))
         // Compaction counts lone graphemes and split phrases when it picks among wraps.
         #expect(PipelineLayout.badBreaks(["있을", "수", "있어"]) == 2 && PipelineLayout.badBreaks(["있을 수", "있어"]) == 0)
-        // A grown box keeps the text over its source; in a detected balloon it sits at the balloon's vertical centre.
+        // A grown box keeps the text over its source; in a detected balloon it sits at the balloon's centre.
         var block = placedBlock(0, CGRect(x: 500, y: 200, width: 80, height: 60), "안녕")
         block.balloon = CGRect(x: 100, y: 100, width: 800, height: 300)
         let free = PipelineLayout.place([block], pageSize: CGSize(width: 1000, height: 1000))
         #expect(abs(free[0].frame.midX - 540) < 1 && abs(free[0].frame.midY - 230) < 1, "\(free[0].frame)")
         block.detectedBalloon = CGRect(x: 80, y: 80, width: 840, height: 340)
         let placed = PipelineLayout.place([block], pageSize: CGSize(width: 1000, height: 1000))
-        #expect(abs(placed[0].frame.midX - 540) < 1 && abs(placed[0].frame.midY - 250) < 1, "\(placed[0].frame)")
+        #expect(abs(placed[0].frame.midX - 500) < 1 && abs(placed[0].frame.midY - 250) < 1, "\(placed[0].frame)")
     }
 
     @Test func rowSpansWidenTheMiddleLinesOfARoundBalloon() {
@@ -1127,7 +1134,9 @@ struct PipelineStageTests {
         #expect(painted("どちゃっ頭っまた真っ白になるっやだこれ怖いっ", .sfx))
         #expect(!painted("1098", .dialogue))
         #expect(painted("あっ", .dialogue))
-        #expect(painted("…!", .dialogue))
+        // Marks alone are speech only in a detected balloon or in speech brackets (pages 0528, 0658, 0696).
+        #expect(!painted("…!", .dialogue))
+        #expect(painted("「…!」", .dialogue))
     }
 
     @Test func pageRequestsUseThePageLetteringContract() {
