@@ -23,6 +23,9 @@ struct PipelineHooks: Sendable {
     /// Ids S5 is expected to translate (S6/S7 speculate on them minus background
     /// blocks); nil predicts every non-background block.
     var predictTranslated: (@Sendable (_ blocks: [PipelineBlock]) -> Set<Int>)?
+    /// S5's output when it is known ahead (replayed translations) for S5's input blocks: S6/S7 then
+    /// speculate on exactly the blocks S10 paints.
+    var predictOutput: (@Sendable (_ blocks: [PipelineBlock]) -> [PipelineBlock])?
     /// The page's current scheduling rank (lower first) for shared S3 recognizer handles.
     var recognitionRank: @Sendable () -> Int = { 0 }
     /// Whether the page is visible now: its tail skips the back slot when S5 changed nothing
@@ -95,6 +98,8 @@ enum TranslationPipeline {
         var background: CGImage?
         /// The page regions S7 writes, when the result keeps their restored pixels.
         var regions: [CGRect]?
+        /// The source pixels S7 overwrote in `restored` (speculation only): a miss gets the page back from them.
+        var source: [PipelineBackgroundPatch]?
         /// The S6 mask and its paint set, kept for a checkpoint.
         var removal: [UInt8]?
         var paintable: [Int] = []
@@ -251,28 +256,26 @@ enum TranslationPipeline {
         // S5 (LLM or replay) || S8 -> S6 -> S7 (S6/S7 on the predicted paint set).
         let candidates = blocks
         let predicted = hooks.predictTranslated?(candidates)
+        // The paint set S6/S7 speculate on: that of S5's known output (a replay), else of every predicted block
+        // translated with its S4 role, through the same speech rescue, art guard and paint rules as S5's result.
+        let expected = hooks.predictOutput?(classified) ?? classified.map { block in
+            guard block.role != .background, predicted?.contains(block.id) ?? true else { return block }
+            var block = block
+            block.translation = block.sourceText
+            return block
+        }
+        let likely = Set(settled(expected, interior: candidates, layout: layout).filter(PipelineLayout.isPaintable).map(\.id))
         let translateFailed = Flag()
         // Only the back branch reads the page raster: it is freed when that ends, not held across
-        // the provider wait; a speculation miss decodes the same bytes again.
+        // the provider wait; a speculation miss gets the same bytes back from S7's result.
         let backInput = BackInput(layout: front.layout, raster: front.raster)
         front.raster = nil
-        async let overlapped = runBack(page, blocks: candidates, predicted: predicted, input: backInput, models: models,
+        async let overlapped = runBack(page, blocks: candidates, predicted: likely, input: backInput, models: models,
                                        hooks: hooks, stop: translateFailed)
         let (translation, translateMilliseconds) = await translated
         switch translation {
         case .success(let output):
-            let interior = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            blocks = PipelineRoleFilter.rescuingSpeech(output, layout: layout).map { block in
-                guard let source = interior[block.id] else { return block }
-                var block = block
-                block.balloon = source.balloon
-                block.detectedBalloon = source.detectedBalloon
-                block.rows = source.rows
-                block.ground = source.ground
-                block.panel = source.panel
-                return block
-            }
-            blocks = PipelineRoleFilter.keepingArt(blocks, layout: layout)
+            blocks = settled(output, interior: candidates, layout: layout)
         case .failure(let error):
             translateFailed.raise()
             failures.append("s5: \(error)")
@@ -290,7 +293,13 @@ enum TranslationPipeline {
             styled.count == blocks.count && zip(styled, blocks).allSatisfy { styleInput($0) == styleInput($1) }
         } ?? false
         let paintableBlocks = blocks.filter(PipelineLayout.isPaintable)
+        // Whether `predicted` alone (every predicted non-background block) matched: its speculation kept the
+        // other S4 blocks' lines (`spared`), a recompute keeps those of S5's.
+        let unrefinedHit = candidates.filter { $0.role != .background && (predicted?.contains($0.id) ?? true) }.map(eraseInput)
+            == paintableBlocks.map(eraseInput)
         let speculationHit = back.erased != nil && back.paintable.map(eraseInput) == paintableBlocks.map(eraseInput)
+            && (unrefinedHit || PipelineRemovalMask.spared(kept: unerased(candidates, back.paintable), erased: back.paintable)
+                == PipelineRemovalMask.spared(kept: unerased(blocks, paintableBlocks), erased: back.paintable))
         // Nothing to erase or paint (no text, or S5 failed), or a visible page whose S6-S8 results
         // all stand: the cheap rest needs no back slot, so it never queues behind another page's S6/S7.
         if !paintableBlocks.isEmpty, !(styleReused && speculationHit && hooks.isForeground()) {
@@ -334,12 +343,18 @@ enum TranslationPipeline {
                 erased = speculative
             } else {
                 timings.stages[Stage.speculationMiss] = 1
-                // Free the stale speculative background and mask before recomputing them.
+                // The page bytes again: the speculative restore with its source pixels written back (no
+                // second decode), and the stale background and mask freed before recomputing them.
+                var source = back.erased?.source == nil ? nil : back.erased?.restored?.take()
+                if let patches = back.erased?.source, source != nil {
+                    PipelineBackgroundPatch.write(patches, into: &source!.rgba, width: page.width)
+                }
                 back.erased = nil
                 let recomputed = await erase(page, paintable: paintable,
-                                             kept: blocks.filter { $0.role != .background && !paintable.map(\.id).contains($0.id) },
+                                             // As the unrefined speculation (admitted) would have kept them.
+                                             kept: unerased(unrefinedHit && back.styled != nil ? candidates : blocks, paintable),
                                              layout: layout,
-                                             raster: decodePixels(page.image).raster.map(PipelineRasterHandoff.init), models: models,
+                                             raster: (source ?? decodePixels(page.image).raster).map(PipelineRasterHandoff.init), models: models,
                                              capturesBackground: hooks.capturesBackground, checkpoints: hooks.checkpoints)
                 timings.stages.merge(recomputed.stages) { $0 + $1 }
                 erased = recomputed
@@ -398,6 +413,28 @@ enum TranslationPipeline {
         return PipelinePage(id: page.id, image: image, readingDirection: page.readingDirection)
     }
 
+    /// S5's blocks as S9/S10 read them: the speech rescue, S4b's fields put back from `interior`, the art guard.
+    static func settled(_ output: [PipelineBlock], interior: [PipelineBlock], layout: [PipelineLayoutRegion]) -> [PipelineBlock] {
+        let interior = Dictionary(interior.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let blocks = PipelineRoleFilter.rescuingSpeech(output, layout: layout).map { block in
+            guard let source = interior[block.id] else { return block }
+            var block = block
+            block.balloon = source.balloon
+            block.detectedBalloon = source.detectedBalloon
+            block.rows = source.rows
+            block.ground = source.ground
+            block.panel = source.panel
+            return block
+        }
+        return PipelineRoleFilter.keepingArt(blocks, layout: layout)
+    }
+
+    /// The non-background blocks of `blocks` left out of `erased`: S6 spares their lines.
+    static func unerased(_ blocks: [PipelineBlock], _ erased: [PipelineBlock]) -> [PipelineBlock] {
+        let ids = Set(erased.map(\.id))
+        return blocks.filter { $0.role != .background && !ids.contains($0.id) }
+    }
+
     /// The block fields S8 reads: everything except S5's translation/role and S8's own output.
     static func styleInput(_ block: PipelineBlock) -> PipelineBlock {
         var block = block
@@ -444,9 +481,9 @@ enum TranslationPipeline {
         back.paintable = paintable
         // Skipped when the page was cancelled or S5 already failed (the result would be discarded).
         async let erased: Erased? = paintable.isEmpty || Task.isCancelled || stop.isRaised ? nil
-            : erase(page, paintable: paintable, kept: blocks.filter { $0.role != .background && !paintable.map(\.id).contains($0.id) },
+            : erase(page, paintable: paintable, kept: unerased(blocks, paintable),
                     layout: layout, raster: handoff, models: models,
-                    capturesBackground: hooks.capturesBackground, checkpoints: hooks.checkpoints)
+                    capturesBackground: hooks.capturesBackground, keepsSource: true, checkpoints: hooks.checkpoints)
         back.styled = await timings.record(Stage.style) { PipelineStyle.estimate(page, blocks: blocks, raster: raster) }
         // S7 then restores into the page bytes instead of a copy.
         raster = nil
@@ -460,7 +497,7 @@ enum TranslationPipeline {
     }
 
     private static func erase(_ page: PipelinePage, paintable: [PipelineBlock], kept: [PipelineBlock] = [], layout: [PipelineLayoutRegion],
-                              raster: PipelineRasterHandoff?, models: PipelineModels, capturesBackground: Bool,
+                              raster: PipelineRasterHandoff?, models: PipelineModels, capturesBackground: Bool, keepsSource: Bool = false,
                               checkpoints: PipelineCheckpoints? = nil) async -> Erased {
         var timings = PipelineTimings()
         var erased = Erased()
@@ -482,7 +519,12 @@ enum TranslationPipeline {
         PipelineRemovalMask.spare(&removal, width: page.width, height: page.height, kept: kept, erased: paintable)
         removalObserver?(page.id, page.width, page.height, removal, paintable.map(\.id))
         if checkpoints != nil { erased.removal = removal }
-        if capturesBackground { erased.regions = PipelineBackgroundPatch.regions(removal: removal, width: page.width, height: page.height) }
+        let regions = capturesBackground || keepsSource
+            ? PipelineBackgroundPatch.regions(removal: removal, width: page.width, height: page.height) : nil
+        if capturesBackground { erased.regions = regions }
+        if keepsSource, let regions, let current = raster?.current {
+            erased.source = PipelineBackgroundPatch.capture(regions, from: current.rgba, width: page.width)
+        }
         do {
             (erased.restored, erased.background) = try await timings.record(Stage.inpaint) {
                 () async throws -> (PipelineRasterHandoff?, CGImage?) in
@@ -545,7 +587,7 @@ enum TranslationPipeline {
 
     // MARK: - Shared page pixels
 
-    /// Decodes the page once: for an opaque sRGB page the detector frame and the canonical
+    /// Decodes the page once: for an opaque sRGB or gray page the detector frame and the canonical
     /// raster are the same bytes, so one buffer serves S1-S7; others pay a second conversion.
     static func decodePixels(_ image: CGImage)
         -> (raster: PipelinePageRaster?, frame: NativeOCRRGBAFrame?, conversions: Int) {
@@ -557,8 +599,11 @@ enum TranslationPipeline {
     }
 
     static func canShare(_ image: CGImage, frame: NativeOCRRGBAFrame) -> Bool {
+        // Gray pages (common for manga scans) draw the same RGBA bytes into device RGB and sRGB too
+        // (checked on macOS and the iOS simulator).
         guard frame.width <= 16_384, frame.height <= 16_384, frame.bytesPerRow == frame.width * 4,
-              image.colorSpace?.name == CGColorSpace.sRGB else { return false }
+              let space = image.colorSpace, space.name == CGColorSpace.sRGB || space.model == .monochrome
+        else { return false }
         // An alpha-free source draws fully opaque: no scan needed.
         if !image.isMask, [.none, .noneSkipLast, .noneSkipFirst].contains(image.alphaInfo) { return true }
         return isOpaque(frame.bytes)

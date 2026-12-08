@@ -45,6 +45,8 @@ actor ReaderTranslationPipelineService {
     private var memory = PipelinePageMemoryCache()
     /// Disk reads + decodes of stored page bitmaps, shared by concurrent lookups of one key.
     private var storedLoads: [String: Task<CGImage?, Never>] = [:]
+    /// Provider requests by page key, joined by a later computation of the same page.
+    nonisolated let paidRequests = PipelinePaidRequests()
     private let availableMemory: @Sendable () -> UInt64
     private let memoryProfile: PipelinePerformanceProfile
 
@@ -79,8 +81,9 @@ actor ReaderTranslationPipelineService {
         self.warmProvider = warmProvider
         self.availableMemory = availableMemory
         self.memoryProfile = memoryProfile
-        self.frontSlots = PipelineComputeSlots(count: frontSlots)
-        self.backSlots = PipelineComputeSlots(count: backSlots)
+        let visibleFront = PipelineVisibleFront()
+        self.frontSlots = PipelineComputeSlots(count: frontSlots, visibleFront: visibleFront)
+        self.backSlots = PipelineComputeSlots(count: backSlots, visibleFront: visibleFront)
         self.loadModels = loadModels
         self.translateBlocks = translateBlocks
         self.diskCache = diskCache
@@ -147,7 +150,10 @@ actor ReaderTranslationPipelineService {
     }
 
     /// Drops the in-memory page bitmaps (memory pressure; settings reset).
-    func clearMemory() { memory.removeAll() }
+    func clearMemory() {
+        memory.removeAll()
+        paidRequests.removeAll()
+    }
 
     static func cacheKey(page: String, crop: CGRect, settings: ReaderTranslationSettings) -> String {
         let config = settings.configuration
@@ -302,7 +308,9 @@ actor ReaderTranslationPipelineService {
         }
         let models = try await residentModels()
         let translate = translateBlocks
+        let paid = paidRequests
         let failure = PipelineTranslationFailureBox()
+        let earlyStore = PipelineStoreTaskBox()
         let page = PipelinePage(id: key ?? UUID().uuidString, image: source, readingDirection: settings.readingDirection)
         if replayBlocks == nil { warmProvider?(settings) }
         // Encode the provider's page JPEG concurrently with S1-S4.
@@ -322,16 +330,42 @@ actor ReaderTranslationPipelineService {
                     let ids = Set(eligible.map(\.id))
                     // A sent request is paid for: if the page is left, it still finishes and
                     // stores its translations so coming back replays them.
-                    let request = Task { () throws -> [PipelineBlock] in
-                        let translated = try await translate(eligible, pageSize, settings, jpeg, priority)
-                        if let key, let cache, let translationGeneration,
-                           let data = PipelineStoredTranslation.encode(Self.merged(translated, into: blocks, eligible: ids)) {
-                            try? await cache.store(data, for: Self.blocksKey(key), kind: .translation,
-                                                   generation: translationGeneration)
+                    func send(_ id: UUID?, _ priority: TranslationRequestPriority) -> Task<[PipelineBlock], Error> {
+                        Task { () throws -> [PipelineBlock] in
+                            let translated: [PipelineBlock]
+                            do {
+                                translated = try await translate(eligible, pageSize, settings, jpeg, priority)
+                            } catch {
+                                if let key, let id { paid.remove(key, id: id) }
+                                throw error
+                            }
+                            // The row is written beside S9/S10: a full cache's commit and eviction take ms.
+                            if let key, let cache, let translationGeneration {
+                                let merged = Self.merged(translated, into: blocks, eligible: ids)
+                                earlyStore.set(Task {
+                                    guard let data = PipelineStoredTranslation.encode(merged) else { return }
+                                    try? await cache.store(data, for: Self.blocksKey(key), kind: .translation,
+                                                           generation: translationGeneration)
+                                })
+                            }
+                            return translated
                         }
-                        return translated
                     }
-                    return try await PipelinePaidRequest.awaitUnlessCancelled(request)
+                    guard let key else { return try await PipelinePaidRequest.awaitUnlessCancelled(send(nil, priority)) }
+                    // The same page computed again (re-entered before its answer was stored, reloaded, or
+                    // downloaded while read) sends the same request: join it. A failed one is sent anew once.
+                    let request = PipelinePaidRequests.Request(blocks: eligible, pageSize: pageSize,
+                                                               image: jpeg.map(ReaderTranslationCacheIdentity.digest))
+                    for attempt in 0..<2 {
+                        let sent = paid.request(for: key, request, priority: priority, send: send)
+                        guard sent.joined else { return try await PipelinePaidRequest.awaitUnlessCancelled(sent.task) }
+                        do {
+                            return try await PipelinePaidRequest.join(sent.task, priorities: sent.priorities, priority: priority)
+                        } catch where attempt == 0 {
+                            try Task.checkCancellation()
+                        }
+                    }
+                    throw CancellationError()
                 }
             } catch {
                 failure.store(error)
@@ -354,6 +388,7 @@ actor ReaderTranslationPipelineService {
                 }
                 return Self.eligibleForTranslation(blocks, settings: settings)
             },
+            predictOutput: replayBlocks.map { stored in { @Sendable blocks in Self.replay(stored, onto: blocks) } },
             recognitionRank: { priority.schedulingRank },
             isForeground: { priority.isForeground },
             capturesBackground: key != nil && cache != nil)
@@ -372,6 +407,8 @@ actor ReaderTranslationPipelineService {
             let storesBlocks = replayBlocks == nil
             Task.detached(priority: .utility) {
                 if storesBlocks, let translationGeneration, let data = PipelineStoredTranslation.encode(blocks) {
+                    // The final row must land after the early one.
+                    await earlyStore.task?.value
                     try? await cache.store(data, for: Self.blocksKey(key), kind: .translation, generation: translationGeneration)
                 }
                 let started = ProcessInfo.processInfo.systemUptime
@@ -512,7 +549,8 @@ struct PipelinePageMemoryCache {
 
 /// Priority-ordered counting semaphore: foreground (or promoted) waiters are
 /// admitted before look-ahead, FIFO within a rank; waiting is cancellable. With two or
-/// more slots, look-ahead never takes the last free one, so a visible page starts at once.
+/// more slots, look-ahead never takes the last free one, so a visible page starts at once,
+/// and no look-ahead is admitted while a visible page is in S1-S4 (`visibleFront`).
 final class PipelineComputeSlots: @unchecked Sendable {
     private struct Waiter {
         let id: UUID
@@ -524,10 +562,13 @@ final class PipelineComputeSlots: @unchecked Sendable {
     private var available: Int
     private let foregroundReserve: Int
     private var waiters: [Waiter] = []
+    let visibleFront: PipelineVisibleFront?
 
-    init(count: Int) {
+    init(count: Int, visibleFront: PipelineVisibleFront? = nil) {
         available = max(1, count)
         foregroundReserve = count >= 2 ? 1 : 0
+        self.visibleFront = visibleFront
+        visibleFront?.observe { [weak self] in self?.admitWaiting() }
     }
 
     func acquire(priority: TranslationRequestPriority) async throws {
@@ -574,7 +615,8 @@ final class PipelineComputeSlots: @unchecked Sendable {
             where waiters[index].priority.schedulingRank < waiters[best].priority.schedulingRank {
                 best = index
             }
-            guard available > (waiters[best].priority.isForeground ? 0 : foregroundReserve) else { break }
+            let foreground = waiters[best].priority.isForeground
+            guard available > (foreground ? 0 : foregroundReserve), foreground || visibleFront?.isBusy != true else { break }
             available -= 1
             admitted.append(waiters.remove(at: best).continuation)
         }
@@ -589,6 +631,7 @@ final class PipelineSlotHold: @unchecked Sendable {
     private let back: PipelineComputeSlots
     private var holdsFront = false
     private var holdsBack = false
+    private var visibleEntry: UUID?
 
     init(front: PipelineComputeSlots, back: PipelineComputeSlots) {
         self.front = front
@@ -597,7 +640,8 @@ final class PipelineSlotHold: @unchecked Sendable {
 
     func acquireFront(priority: TranslationRequestPriority) async throws {
         try await front.acquire(priority: priority)
-        lock.withLock { holdsFront = true }
+        let entry = front.visibleFront?.enter(priority)
+        lock.withLock { holdsFront = true; visibleEntry = entry }
     }
 
     func acquireBack(priority: TranslationRequestPriority) async throws {
@@ -605,7 +649,12 @@ final class PipelineSlotHold: @unchecked Sendable {
         lock.withLock { holdsBack = true }
     }
 
-    func releaseFront() { release(\.holdsFront, front) }
+    func releaseFront() {
+        if let entry = lock.withLock({ () -> UUID? in defer { visibleEntry = nil }; return visibleEntry }) {
+            front.visibleFront?.leave(entry)
+        }
+        release(\.holdsFront, front)
+    }
     func releaseBack() { release(\.holdsBack, back) }
 
     private func release(_ held: ReferenceWritableKeyPath<PipelineSlotHold, Bool>, _ slots: PipelineComputeSlots) {
@@ -622,12 +671,47 @@ final class PipelineSlotHold: @unchecked Sendable {
     }
 }
 
+/// Pages holding a front slot. While one of them is visible, look-ahead S1-S4 and S6-S10 wait:
+/// they share the phone's ANE and GPU with it and would stretch the visible page's path to its LLM call.
+final class PipelineVisibleFront: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [UUID: TranslationRequestPriority] = [:]
+    private var observers: [@Sendable () -> Void] = []
+
+    var isBusy: Bool { lock.withLock { Array(entries.values) }.contains(where: \.isForeground) }
+
+    func observe(_ action: @escaping @Sendable () -> Void) { lock.withLock { observers.append(action) } }
+
+    func enter(_ priority: TranslationRequestPriority) -> UUID {
+        let id = UUID()
+        lock.withLock { entries[id] = priority }
+        // A visible page that is left (or a promoted look-ahead) changes what may run beside it.
+        priority.observeChanges { [weak self] in self?.notify() }
+        return id
+    }
+
+    func leave(_ id: UUID) {
+        _ = lock.withLock { entries.removeValue(forKey: id) }
+        notify()
+    }
+
+    private func notify() { lock.withLock { observers }.forEach { $0() } }
+}
+
 /// Records the provider error so a failed S5 fails the page.
 final class PipelineTranslationFailureBox: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Error?
     var error: Error? { lock.withLock { stored } }
     func store(_ error: Error) { lock.withLock { if stored == nil { stored = error } } }
+}
+
+/// The write of a page's blocks row made when its provider reply arrives.
+final class PipelineStoreTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Task<Void, Never>?
+    var task: Task<Void, Never>? { lock.withLock { stored } }
+    func set(_ task: Task<Void, Never>) { lock.withLock { stored = task } }
 }
 
 /// Build-time pipeline performance profile. `AIDOKU_DEVELOPER_PERFORMANCE` builds (`Aidoku.xcconfig`)
@@ -737,6 +821,87 @@ enum PipelinePaidRequest {
         } onCancel: {
             if orphans.adopt(request, limit: maximumOrphans) == false { request.cancel() }
             once.resume(with: .failure(CancellationError()))
+        }
+    }
+
+    /// Awaits another page's request at this page's rank while waiting; a cancelled waiter throws at once
+    /// and leaves the request to its owner.
+    static func join<T: Sendable>(
+        _ request: Task<T, Error>, priorities: TranslationRequestPrioritySet, priority: TranslationRequestPriority
+    ) async throws -> T {
+        let consumer = UUID()
+        priorities.set(priority, for: consumer)
+        defer { priorities.set(.prefetch, for: consumer) }
+        let once = PipelineResumeOnce<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+                once.install(continuation)
+                Task { once.resume(with: await request.result) }
+            }
+        } onCancel: {
+            once.resume(with: .failure(CancellationError()))
+        }
+    }
+}
+
+/// Provider requests by page key, the finished ones kept for a few pages: a page computed again before its
+/// answer reached the disk cache (or that is never stored) joins its earlier request instead of paying twice.
+/// Only an identical request is joined, so the page gets the answer its own request would have got.
+final class PipelinePaidRequests: @unchecked Sendable {
+    struct Request: Equatable {
+        let blocks: [PipelineBlock]
+        let pageSize: CGSize
+        /// Digest of the page JPEG sent with it.
+        let image: String?
+    }
+    static let capacity = 16
+    private struct Entry {
+        let id: UUID
+        let request: Request
+        let task: Task<[PipelineBlock], Error>
+        let priorities: TranslationRequestPrioritySet
+    }
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+
+    /// The running or finished request for `key` when it matches, otherwise `send`'s, registered (it
+    /// removes itself on failure; registering under the lock orders that after the insert). A request runs at
+    /// its best waiter's rank: a static priority is wrapped in a set joiners can raise.
+    func request(
+        for key: String, _ request: Request, priority: TranslationRequestPriority,
+        send: (UUID, TranslationRequestPriority) -> Task<[PipelineBlock], Error>
+    ) -> (task: Task<[PipelineBlock], Error>, joined: Bool, priorities: TranslationRequestPrioritySet) {
+        lock.withLock {
+            if let entry = entries[key], entry.request == request { return (entry.task, true, entry.priorities) }
+            let priorities: TranslationRequestPrioritySet
+            if case .shared(let shared) = priority {
+                priorities = shared
+            } else {
+                priorities = TranslationRequestPrioritySet()
+                priorities.set(priority, for: UUID())
+            }
+            let id = UUID()
+            let task = send(id, .shared(priorities))
+            let entry = Entry(id: id, request: request, task: task, priorities: priorities)
+            if entries.updateValue(entry, forKey: key) == nil { order.append(key) }
+            while order.count > Self.capacity { entries[order.removeFirst()] = nil }
+            return (task, false, priorities)
+        }
+    }
+
+    func remove(_ key: String, id: UUID) {
+        lock.withLock {
+            guard entries[key]?.id == id else { return }
+            entries[key] = nil
+            order.removeAll { $0 == key }
+        }
+    }
+
+    func removeAll() {
+        lock.withLock {
+            entries.removeAll()
+            order.removeAll()
         }
     }
 }

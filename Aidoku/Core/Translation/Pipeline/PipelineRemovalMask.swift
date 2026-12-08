@@ -40,17 +40,23 @@ enum PipelineRemovalMask {
     /// stay unerased (page 0229: an untranslated English line inside an 811 x 154 px narration line box).
     static func spare(_ mask: inout [UInt8], width: Int, height: Int, kept: [PipelineBlock], erased: [PipelineBlock]) {
         guard mask.count == width * height else { return }
-        let lines = erased.flatMap(\.lines).map(\.bounds)
         let page = CGRect(x: 0, y: 0, width: width, height: height)
-        for line in kept.flatMap(\.lines).map(\.bounds) {
-            let area = line.width * line.height
-            let covering = lines.filter { $0.intersects(line) }
-            guard area > 0, !covering.isEmpty, covering.allSatisfy({ $0.width * $0.height >= oversizedLine * area }) else { continue }
+        for line in spared(kept: kept, erased: erased) {
             let box = line.insetBy(dx: -2, dy: -2).intersection(page).integral
             guard !box.isNull, box.width >= 1, box.height >= 1 else { continue }
             for y in Int(box.minY)..<min(height, Int(box.maxY)) {
                 for x in Int(box.minX)..<min(width, Int(box.maxX)) { mask[y * width + x] = 0 }
             }
+        }
+    }
+
+    /// The kept lines `spare` leaves unerased, in order (equal lists spare the same pixels).
+    static func spared(kept: [PipelineBlock], erased: [PipelineBlock]) -> [CGRect] {
+        let lines = erased.flatMap(\.lines).map(\.bounds)
+        return kept.flatMap(\.lines).map(\.bounds).filter { line in
+            let area = line.width * line.height
+            let covering = lines.filter { $0.intersects(line) }
+            return area > 0 && !covering.isEmpty && covering.allSatisfy { $0.width * $0.height >= oversizedLine * area }
         }
     }
 

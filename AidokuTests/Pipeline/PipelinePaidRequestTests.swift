@@ -80,6 +80,53 @@ struct PipelinePaidRequestTests {
         #expect(lookaheadAdmitted.value)
     }
 
+    /// While a visible page is in S1-S4, look-ahead waits for front and back slots; it runs once that page leaves S1-S4.
+    @Test func lookaheadWaitsWhileAVisiblePageIsInFront() async throws {
+        let visible = PipelineVisibleFront()
+        let front = PipelineComputeSlots(count: 3, visibleFront: visible)
+        let back = PipelineComputeSlots(count: 3, visibleFront: visible)
+        let hold = PipelineSlotHold(front: front, back: back)
+        try await hold.acquireFront(priority: .foreground)
+        let frontAdmitted = Box(), backAdmitted = Box()
+        let lookahead = Task {
+            try await front.acquire(priority: .prefetch)
+            frontAdmitted.set()
+        }
+        let lookaheadBack = Task {
+            try await back.acquire(priority: .prefetch)
+            backAdmitted.set()
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        #expect(!frontAdmitted.value && !backAdmitted.value)
+        hold.releaseFront()
+        try await lookahead.value
+        try await lookaheadBack.value
+        #expect(frontAdmitted.value && backAdmitted.value)
+    }
+
+    /// A visible page that is left stops holding look-ahead back.
+    @Test func lookaheadRunsOnceTheVisiblePageIsLeft() async throws {
+        let visible = PipelineVisibleFront()
+        let front = PipelineComputeSlots(count: 3, visibleFront: visible)
+        let back = PipelineComputeSlots(count: 3, visibleFront: visible)
+        let hold = PipelineSlotHold(front: front, back: back)
+        let priorities = TranslationRequestPrioritySet()
+        let reader = UUID()
+        priorities.set(.foreground, for: reader)
+        try await hold.acquireFront(priority: .shared(priorities))
+        let admitted = Box()
+        let lookahead = Task {
+            try await front.acquire(priority: .prefetch)
+            admitted.set()
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        #expect(!admitted.value)
+        priorities.set(.prefetch, for: reader)
+        try await lookahead.value
+        #expect(admitted.value)
+        hold.releaseFront()
+    }
+
     /// Look-ahead holds at most cap - 1 provider permits, so a visible page's request starts at once.
     @Test func providerLimiterKeepsOnePermitForTheVisiblePage() async throws {
         let limiter = TranslationProviderRequestLimiter(maximumConcurrentRequests: 2, foregroundReserve: 1)

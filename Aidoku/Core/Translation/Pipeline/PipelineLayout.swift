@@ -122,18 +122,50 @@ enum PipelineLayout {
 
     // MARK: - Contract
 
+    /// Raised where a `hold` or `relief` run takes a branch its plain run would not (both are otherwise the same run).
+    final class Diverged: @unchecked Sendable { var raised = false }
+    @TaskLocal static var holdDiverged: Diverged?
+    @TaskLocal static var reliefDiverged: Diverged?
+    /// One `place` call's shaped texts and block fits: its variant runs repeat most of them.
+    final class Memo: @unchecked Sendable {
+        var texts: [String: [Bool: MeasuredText]] = [:]
+        var fits: [FitInput: PipelinePlacedText] = [:]
+    }
+    @TaskLocal static var memo: Memo?
+
+    /// Everything `placeBlock` reads (its text follows from the block, but for the `fill` and `strict` flags).
+    struct FitInput: Hashable {
+        var block: PipelineBlock, fill: Bool, strict: Bool, page: CGRect, obstacles: [CGRect], placedFrames: [CGRect]
+        var source: CGFloat, cap: CGFloat, limit: CGFloat?, balloons: [CGRect], spill: Bool, splitWords: Bool, flatSpans: Bool, hold: Bool
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(block.id)
+            for rect in [block.bounds, page] + obstacles + placedFrames + balloons {
+                hasher.combine(rect.minX); hasher.combine(rect.minY); hasher.combine(rect.width); hasher.combine(rect.height)
+            }
+            hasher.combine(obstacles.count); hasher.combine(placedFrames.count)
+            hasher.combine(source); hasher.combine(cap); hasher.combine(limit)
+            hasher.combine([fill, strict, spill, splitWords, flatSpans, hold])
+        }
+    }
+
     static func place(_ blocks: [PipelineBlock], pageSize: CGSize, image: CGImage? = nil) -> [PipelinePlacedText] {
-        var placed = placeChosen(blocks, pageSize: pageSize)
-        if let image { artRows(&placed, blocks, image: image, page: CGRect(origin: .zero, size: pageSize)) }
-        return placed
+        $memo.withValue(Memo()) {
+            var placed = placeChosen(blocks, pageSize: pageSize)
+            if let image { artRows(&placed, blocks, image: image, page: CGRect(origin: .zero, size: pageSize)) }
+            return placed
+        }
     }
 
     private static func placeChosen(_ blocks: [PipelineBlock], pageSize: CGSize) -> [PipelinePlacedText] {
         // Family re-fits that keep a split word at the family size rather than take whole words smaller (`hold`, page 0372:
         // one 19.5 px re-fit went to 18 px whole and took 16 blocks with it). Kept where no block ends smaller, one ends
         // larger and no block breaks off a one-letter line it did not have (a larger family can `loosen` lower, page 0368).
+        // The held run first: it matches the plain run unless a re-fit took the `hold` branch, so then it is the plain run.
+        let diverged = Diverged()
+        let held = $holdDiverged.withValue(diverged) { place(blocks, pageSize: pageSize, hold: true) }
+        guard diverged.raised else { return held }
         let plain = place(blocks, pageSize: pageSize, hold: false)
-        let held = place(blocks, pageSize: pageSize, hold: true)
         let before = Dictionary(plain.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
         let after = Dictionary(held.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
         guard before.keys.sorted() == after.keys.sorted(),
@@ -196,8 +228,11 @@ enum PipelineLayout {
         // Family members splitting words (`splitGain`) are kept only where some block ends larger and none smaller, frames
         // level before stay level (page 0169: one taller column rose off its row) and no block gains more than one line
         // (pages 0267, 0355: split into a column of two-letter lines).
+        // The relieved run first: it matches the plain run unless `relief` changed a fit, so then it is the plain run.
+        let diverged = Diverged()
+        let relieved = $reliefDiverged.withValue(diverged) { place(blocks, pageSize: pageSize, relief: true, hold: hold) }
+        guard diverged.raised else { return relieved }
         let plain = place(blocks, pageSize: pageSize, relief: false, hold: hold)
-        let relieved = place(blocks, pageSize: pageSize, relief: true, hold: hold)
         let before = Dictionary(plain.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
         let after = Dictionary(relieved.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
         guard before.keys.sorted() == after.keys.sorted(),
@@ -373,6 +408,7 @@ enum PipelineLayout {
                 members.insert(index)
             }
             guard !members.isEmpty, size(trial) > size(placed) + 0.01 else { continue }
+            reliefDiverged?.raised = true
             placed = trial
             frames = trialFrames
             splitting.formUnion(members)
@@ -1071,7 +1107,10 @@ enum PipelineLayout {
                        splitsWord(placed[index].lines, texts[index]) {
                         let split = placeBlock(blocks[index], text: texts[index], page: page, obstacles: obstacles(index), placedFrames: [],
                                                source: plan.sources[index], cap: plan.caps[index], limit: candidate, splitWords: true)
-                        if split.fontPixels > result.fontPixels + 0.01 { result = split }
+                        if split.fontPixels > result.fontPixels + 0.01 {
+                            result = split
+                            reliefDiverged?.raised = true
+                        }
                     }
                     // Between steps no member breaks off a one-letter line it did not have.
                     guard result.fontPixels >= candidate - 0.01, result.angle == nil, !whole || !loneLetter(result) || loneLetter(placed[index]) else {
@@ -2898,8 +2937,11 @@ enum PipelineLayout {
     // MARK: - Per block
 
     private static func measured(_ block: PipelineBlock) -> MeasuredText {
-        MeasuredText(displayText(PipelineTranslationLengthCap.capped(block.translation ?? "", sourceText: block.sourceText)),
-                     font: font(size: referenceSize, bold: isBold(block)))
+        let text = displayText(PipelineTranslationLengthCap.capped(block.translation ?? "", sourceText: block.sourceText)), bold = isBold(block)
+        if let cached = memo?.texts[text]?[bold] { return cached }
+        let measured = MeasuredText(text, font: font(size: referenceSize, bold: bold))
+        memo?.texts[text, default: [:]][bold] = measured
+        return measured
     }
 
     /// Earlier frames keep `layoutFrameGap` em of clear space around this block when that costs no size;
@@ -2908,6 +2950,20 @@ enum PipelineLayout {
                                    placedFrames: [CGRect], source: CGFloat, cap: CGFloat,
                                    limit: CGFloat? = nil, balloons: [CGRect] = [], spill: Bool = false,
                                    splitWords: Bool = false, flatSpans: Bool = false, hold: Bool = false) -> PipelinePlacedText {
+        let input = memo.map { _ in
+            FitInput(block: block, fill: text.fill, strict: text.strict, page: page, obstacles: obstacles, placedFrames: placedFrames,
+                     source: source, cap: cap, limit: limit, balloons: balloons, spill: spill, splitWords: splitWords, flatSpans: flatSpans, hold: hold)
+        }
+        if let input, let fit = memo?.fits[input] { return fit }
+        let fit = placeBlockFresh(block, text: text, page: page, obstacles: obstacles, placedFrames: placedFrames, source: source, cap: cap,
+                                  limit: limit, balloons: balloons, spill: spill, splitWords: splitWords, flatSpans: flatSpans, hold: hold)
+        if let input { memo?.fits[input] = fit }
+        return fit
+    }
+
+    private static func placeBlockFresh(_ block: PipelineBlock, text: MeasuredText, page: CGRect, obstacles: [CGRect],
+                                        placedFrames: [CGRect], source: CGFloat, cap: CGFloat, limit: CGFloat?, balloons: [CGRect],
+                                        spill: Bool, splitWords: Bool, flatSpans: Bool, hold: Bool) -> PipelinePlacedText {
         let gap = PipelineTuning.current.layoutFrameGap * source
         let tight = placeBlockOnce(block, text: text, page: page, obstacles: obstacles, placedFrames: placedFrames,
                                    source: source, cap: cap, limit: limit, balloons: balloons, spill: spill, splitWords: splitWords,
@@ -3173,6 +3229,7 @@ enum PipelineLayout {
                            spanFit(active, size: $0, rows: rows, centreY: anchor.y, stroke: strokeInset($0), whole: true) != nil
                        }) == nil {
                         rescue = 1
+                        holdDiverged?.raised = true
                     }
                     (maximum, active) = kept
                 }
@@ -3628,24 +3685,34 @@ extension PipelineLayout {
             guard drawn else { return nil }
             width = w; height = h; sx = CGFloat(w) / page.width; sy = CGFloat(h) / page.height
             var art = [Bool](repeating: false, count: w * h)
-            for y in 0..<h {
-                let codes = (0..<w).map { x -> Int in
-                    let i = (y * w + x) * 4
-                    return Int(rgba[i] >> 2) << 12 | Int(rgba[i + 1] >> 2) << 6 | Int(rgba[i + 2] >> 2)
-                }.sorted()
-                var best = codes[0], bestCount = 0, start = 0
-                for k in 1...w where k == w || codes[k] != codes[start] {
-                    if k - start > bestCount { bestCount = k - start; best = codes[start] }
-                    start = k
-                }
-                let paper = [(best >> 12) * 4 + 2, ((best >> 6) & 63) * 4 + 2, (best & 63) * 4 + 2]
-                func gray(_ x: Int, _ y: Int) -> Int { let i = (y * w + x) * 4; return (Int(rgba[i]) + Int(rgba[i + 1]) + Int(rgba[i + 2])) / 3 }
-                for x in 0..<w {
-                    let i = (y * w + x) * 4
-                    let off = max(abs(Int(rgba[i]) - paper[0]), abs(Int(rgba[i + 1]) - paper[1]), abs(Int(rgba[i + 2]) - paper[2]))
-                    let g = gray(x, y)
-                    let edge = (x + 1 < w ? abs(g - gray(x + 1, y)) : 0) + (y + 1 < h ? abs(g - gray(x, y + 1)) : 0)
-                    art[y * w + x] = off > PipelineLayout.artDistance || edge > PipelineLayout.artEdge
+            rgba.withUnsafeBufferPointer { rgba in
+                art.withUnsafeMutableBufferPointer { art in
+                    // Gray per cell, then each row's most common colour (the lowest code on a tie) from counts cleared after the row.
+                    var gray = [UInt8](repeating: 0, count: w * h)
+                    for k in 0..<w * h { gray[k] = UInt8((Int(rgba[4 * k]) + Int(rgba[4 * k + 1]) + Int(rgba[4 * k + 2])) / 3) }
+                    var counts = [UInt16](repeating: 0, count: 1 << 18)
+                    var codes = [Int](repeating: 0, count: w)
+                    for y in 0..<h {
+                        for x in 0..<w {
+                            let i = (y * w + x) * 4
+                            codes[x] = Int(rgba[i] >> 2) << 12 | Int(rgba[i + 1] >> 2) << 6 | Int(rgba[i + 2] >> 2)
+                            counts[codes[x]] += 1
+                        }
+                        var best = codes[0], bestCount = 0
+                        for code in codes {
+                            let count = Int(counts[code])
+                            if count > bestCount || (count == bestCount && code < best) { best = code; bestCount = count }
+                        }
+                        for code in codes { counts[code] = 0 }
+                        let paper = ((best >> 12) * 4 + 2, ((best >> 6) & 63) * 4 + 2, (best & 63) * 4 + 2)
+                        for x in 0..<w {
+                            let k = y * w + x, i = k * 4
+                            let off = max(abs(Int(rgba[i]) - paper.0), abs(Int(rgba[i + 1]) - paper.1), abs(Int(rgba[i + 2]) - paper.2))
+                            let g = Int(gray[k])
+                            let edge = (x + 1 < w ? abs(g - Int(gray[k + 1])) : 0) + (y + 1 < h ? abs(g - Int(gray[k + w])) : 0)
+                            art[k] = off > PipelineLayout.artDistance || edge > PipelineLayout.artEdge
+                        }
+                    }
                 }
             }
             for rect in text {

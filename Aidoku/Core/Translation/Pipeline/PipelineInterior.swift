@@ -698,27 +698,87 @@ enum PipelineLearnedInterior {
         let mask: Mask
     }
 
-    /// Ink in a window, thresholded on first use; own lines (padded) are paper.
+    /// Ink in a window (1 = ink), own lines (padded) as paper; thresholded at once, 16 cells per step: the floods
+    /// read about a third of the window, and a per-cell lazy test cost more than the whole window in SIMD.
     struct Ink {
-        let grid: Grid, x0: Int, y0: Int, width: Int, height: Int, paper: Int
-        var state: [UInt8]
+        let x0: Int, y0: Int, width: Int, height: Int
+        let state: [UInt8]
 
         init(grid: Grid, window: Box, paper: Int, own: [Box]) {
-            self.grid = grid; self.paper = paper
-            x0 = window.x0; y0 = window.y0; width = window.x1 - window.x0; height = window.y1 - window.y0
-            state = [UInt8](repeating: 0, count: width * height)
-            for b in own {
-                let bx0 = max(b.x0, x0), bx1 = min(b.x1, window.x1), by0 = max(b.y0, y0), by1 = min(b.y1, window.y1)
-                guard bx0 < bx1, by0 < by1 else { continue }
-                for y in by0..<by1 { for x in bx0..<bx1 { state[(y - y0) * width + x - x0] = 1 } }
+            let x0 = window.x0, y0 = window.y0, width = window.x1 - window.x0, height = window.y1 - window.y0
+            self.x0 = x0; self.y0 = y0; self.width = width; self.height = height
+            // |gray - paper| > 64 as one unsigned compare: gray outside [low, low + span].
+            let low = UInt8(clamping: paper - 64), span = UInt8(clamping: paper + 64) &- low
+            var state = [UInt8](repeating: 0, count: width * height)
+            state.withUnsafeMutableBufferPointer { state in
+                grid.raster.pixels.withUnsafeBufferPointer { pixels in
+                    let lows = SIMD16<UInt8>(repeating: low), spans = SIMD16<UInt8>(repeating: span), zero = SIMD16<UInt8>()
+                    for y in 0..<height {
+                        let source = (y + y0) * grid.width + x0, target = y * width
+                        var x = 0
+                        while x + 16 <= width {
+                            let gray = UnsafeRawPointer(pixels.baseAddress! + source + x).loadUnaligned(as: SIMD16<UInt8>.self)
+                            UnsafeMutableRawPointer(state.baseAddress! + target + x)
+                                .storeBytes(of: zero.replacing(with: 1, where: gray &- lows .> spans), as: SIMD16<UInt8>.self)
+                            x += 16
+                        }
+                        for x in x..<width { state[target + x] = pixels[source + x] &- low > span ? 1 : 0 }
+                    }
+                }
+                for b in own {
+                    let bx0 = max(b.x0, x0), bx1 = min(b.x1, window.x1), by0 = max(b.y0, y0), by1 = min(b.y1, window.y1)
+                    guard bx0 < bx1, by0 < by1 else { continue }
+                    for y in by0..<by1 { for x in bx0..<bx1 { state[(y - y0) * width + x - x0] = 0 } }
+                }
             }
+            self.state = state
         }
 
-        /// Window-relative cell.
-        mutating func dirty(_ x: Int, _ y: Int) -> Bool {
-            let i = y * width + x
-            if state[i] == 0 { state[i] = abs(grid.gray(x + x0, y + y0) - paper) > 64 ? 2 : 1 }
-            return state[i] == 2
+        /// 1 for cells with ink within `radius` 4-connected steps (inside the window).
+        func near(_ radius: Int) -> [UInt8] {
+            state.withUnsafeBufferPointer { Ink.dilated($0, width: width, height: height, radius: radius) }
+        }
+
+        /// 1 for cells within `radius` 4-connected steps of a nonzero cell (row-major `width` x `height`).
+        static func dilated(_ cells: UnsafeBufferPointer<UInt8>, width: Int, height: Int, radius: Int) -> [UInt8] {
+            // Rows dilated across by 0...radius; a cell ORs the rows dy away dilated by radius - |dy|.
+            var across = [Array(cells)]
+            for _ in 0..<radius {
+                var next = across[across.count - 1]
+                across[across.count - 1].withUnsafeBufferPointer { previous in
+                    next.withUnsafeMutableBufferPointer { next in
+                        for y in 0..<height where width > 1 {
+                            let row = y * width
+                            or(next.baseAddress! + row + 1, previous.baseAddress! + row, width - 1)
+                            or(next.baseAddress! + row, previous.baseAddress! + row + 1, width - 1)
+                        }
+                    }
+                }
+                across.append(next)
+            }
+            var near = [UInt8](repeating: 0, count: width * height)
+            near.withUnsafeMutableBufferPointer { near in
+                for dy in -radius...radius {
+                    across[radius - abs(dy)].withUnsafeBufferPointer { rows in
+                        for y in 0..<height where y + dy >= 0 && y + dy < height {
+                            or(near.baseAddress! + y * width, rows.baseAddress! + (y + dy) * width, width)
+                        }
+                    }
+                }
+            }
+            return near
+        }
+
+        /// `target[k] |= source[k]` for `k < count`, 16 bytes per step.
+        private static func or(_ target: UnsafeMutablePointer<UInt8>, _ source: UnsafePointer<UInt8>, _ count: Int) {
+            var k = 0
+            while k + 16 <= count {
+                let raw = UnsafeMutableRawPointer(target + k)
+                raw.storeBytes(of: raw.loadUnaligned(as: SIMD16<UInt8>.self)
+                               | UnsafeRawPointer(source + k).loadUnaligned(as: SIMD16<UInt8>.self), as: SIMD16<UInt8>.self)
+                k += 16
+            }
+            for k in k..<count { target[k] |= source[k] }
         }
     }
 
@@ -728,65 +788,46 @@ enum PipelineLearnedInterior {
 
     /// 4-connected paper cells (no ink within `radius` cells) reached from the paper of `seed` (window-relative);
     /// nil if there is none, or when `stopAtBorder` and the flood reaches the window border.
-    static func flood(_ ink: inout Ink, seed: Box, radius: Int, stopAtBorder: Bool) -> (on: [Bool], bounds: Box)? {
-        let width = ink.width, height = ink.height, x0 = ink.x0, y0 = ink.y0, paper = ink.paper, stride = ink.grid.width
+    static func flood(_ ink: Ink, seed: Box, radius: Int, stopAtBorder: Bool) -> (on: [Bool], bounds: Box)? {
+        let width = ink.width, height = ink.height
         var on = [Bool](repeating: false, count: width * height)
-        var queue = [Int32](unsafeUninitializedCapacity: 2 * width * height) { _, count in count = 2 * width * height }
-        var count = 0, reached = false, bx0 = width, by0 = height, bx1 = 0, by1 = 0
-        // Closed test per cell, once (0 unknown, 1 free, 2 near ink).
-        var closedState = [UInt8](repeating: 0, count: radius > 0 ? width * height : 0)
-        ink.grid.raster.pixels.withUnsafeBufferPointer { pixels in
-            ink.state.withUnsafeMutableBufferPointer { state in
-              closedState.withUnsafeMutableBufferPointer { closedState in
-                on.withUnsafeMutableBufferPointer { on in
-                    queue.withUnsafeMutableBufferPointer { queue in
-                        @inline(__always) func dirty(_ x: Int, _ y: Int) -> Bool {
-                            let i = y * width + x
-                            var v = state[i]
-                            if v == 0 {
-                                v = abs(Int(pixels[(y + y0) * stride + x + x0]) - paper) > 64 ? 2 : 1
-                                state[i] = v
+        // Span fill: a stack of run starts (cell indices; a cell is pushed at most once from each neighbour row), each
+        // run filled whole and its neighbour rows scanned once.
+        var stack = [Int32](unsafeUninitializedCapacity: 2 * width * height) { _, count in count = 2 * width * height }
+        var top = 0, count = 0, reached = false, bx0 = width, by0 = height, bx1 = 0, by1 = 0
+        let blocked = radius > 0 ? ink.near(radius) : ink.state
+        blocked.withUnsafeBufferPointer { blocked in
+            on.withUnsafeMutableBufferPointer { on in
+                stack.withUnsafeMutableBufferPointer { stack in
+                    @inline(__always) func open(_ i: Int) -> Bool { !on[i] && blocked[i] == 0 }
+                    func fill(_ x: Int, _ y: Int) {
+                        let row = y * width
+                        guard open(row + x) else { return }
+                        var left = x, right = x
+                        while left > 0, open(row + left - 1) { left -= 1 }
+                        while right + 1 < width, open(row + right + 1) { right += 1 }
+                        for i in (row + left)...(row + right) { on[i] = true }
+                        count += right - left + 1
+                        bx0 = min(bx0, left); bx1 = max(bx1, right + 1); by0 = min(by0, y); by1 = max(by1, y + 1)
+                        if left == 0 || y == 0 || right == width - 1 || y == height - 1 { reached = true }
+                        for ny in stride(from: y - 1, through: y + 1, by: 2) where ny >= 0 && ny < height {
+                            var i = ny * width + left
+                            let end = ny * width + right
+                            while i <= end {
+                                guard open(i) else { i += 1; continue }
+                                stack[top] = Int32(i)
+                                top += 1
+                                while i <= end, open(i) { i += 1 }
                             }
-                            return v == 2
-                        }
-                        @inline(__always) func free(_ x: Int, _ y: Int) -> Bool {
-                            guard radius > 0 else { return !dirty(x, y) }
-                            let i = y * width + x
-                            if closedState[i] == 0 {
-                                closedState[i] = 1
-                                search: for dy in -radius...radius where y + dy >= 0 && y + dy < height {
-                                    let r = radius - abs(dy)
-                                    for dx in -r...r where x + dx >= 0 && x + dx < width && dirty(x + dx, y + dy) {
-                                        closedState[i] = 2
-                                        break search
-                                    }
-                                }
-                            }
-                            return closedState[i] == 1
-                        }
-                        @inline(__always) func push(_ x: Int, _ y: Int) {
-                            let i = y * width + x
-                            guard !on[i], free(x, y) else { return }
-                            on[i] = true
-                            queue[2 * count] = Int32(x)
-                            queue[2 * count + 1] = Int32(y)
-                            count += 1
-                            bx0 = min(bx0, x); bx1 = max(bx1, x + 1); by0 = min(by0, y); by1 = max(by1, y + 1)
-                            if x == 0 || y == 0 || x == width - 1 || y == height - 1 { reached = true }
-                        }
-                        for y in seed.y0..<seed.y1 { for x in seed.x0..<seed.x1 { push(x, y) } }
-                        var head = 0
-                        while head < count, !(stopAtBorder && reached) {
-                            let x = Int(queue[2 * head]), y = Int(queue[2 * head + 1])
-                            head += 1
-                            if x > 0 { push(x - 1, y) }
-                            if x + 1 < width { push(x + 1, y) }
-                            if y > 0 { push(x, y - 1) }
-                            if y + 1 < height { push(x, y + 1) }
                         }
                     }
+                    for y in seed.y0..<seed.y1 { for x in seed.x0..<seed.x1 { fill(x, y) } }
+                    while top > 0, !(stopAtBorder && reached) {
+                        top -= 1
+                        let i = Int(stack[top])
+                        fill(i % width, i / width)
+                    }
                 }
-              }
             }
         }
         return count == 0 || (stopAtBorder && reached) ? nil : (on, (bx0, by0, bx1, by1))
@@ -812,25 +853,24 @@ enum PipelineLearnedInterior {
         guard window.x0 < window.x1, window.y0 < window.y1 else { return nil }
         let w = window.x1 - window.x0, h = window.y1 - window.y0
         let pad = max(2, Int((CGFloat(em) * 0.2).rounded()))
-        var ink = Ink(grid: grid, window: window, paper: paper, own: ownBoxes(block, grid: grid, pad: pad))
+        let ink = Ink(grid: grid, window: window, paper: paper, own: ownBoxes(block, grid: grid, pad: pad))
         let s0: Box = (max(0, s.x0 - window.x0), max(0, s.y0 - window.y0), min(window.x1, s.x1) - window.x0, min(window.y1, s.y1) - window.y0)
-        guard s0.x0 < s0.x1, s0.y0 < s0.y1, let first = flood(&ink, seed: s0, radius: 0, stopAtBorder: false) else { return nil }
+        guard s0.x0 < s0.x1, s0.y0 < s0.y1, let first = flood(ink, seed: s0, radius: 0, stopAtBorder: false) else { return nil }
         let touches = first.bounds.x0 == 0 || first.bounds.y0 == 0 || first.bounds.x1 == w || first.bounds.y1 == h
         var variants: [(on: [Bool], bounds: Box, open: Bool, path: Path)] =
             [(first.on, first.bounds, touches, toned ? .toned : touches ? .open : .enclosed)]
         // A closed flood reaching the border reaches it after the dilation too: it is dropped as soon as it does.
-        if touches, let core = flood(&ink, seed: s0, radius: closing, stopAtBorder: true) {
+        if touches, let core = flood(ink, seed: s0, radius: closing, stopAtBorder: true) {
             // Dilate back by `closing` cells, onto paper only.
-            var closed = core.on
             let b = core.bounds
             let grown: Box = (max(0, b.x0 - closing), max(0, b.y0 - closing), min(w, b.x1 + closing), min(h, b.y1 + closing))
-            for y in b.y0..<b.y1 { for x in b.x0..<b.x1 where core.on[y * w + x] {
-                for dy in -closing...closing {
-                    let r = closing - abs(dy)
-                    for dx in -r...r where x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h { closed[(y + dy) * w + x + dx] = true }
-                }
-            } }
-            for y in grown.y0..<grown.y1 { for x in grown.x0..<grown.x1 where closed[y * w + x] && ink.dirty(x, y) { closed[y * w + x] = false } }
+            let spread = core.on.withUnsafeBufferPointer { on in
+                on.withMemoryRebound(to: UInt8.self) { Ink.dilated($0, width: w, height: h, radius: closing) }
+            }
+            let closed = [Bool](unsafeUninitializedCapacity: w * h) { closed, count in
+                for k in 0..<(w * h) { closed[k] = spread[k] != 0 && ink.state[k] == 0 }
+                count = w * h
+            }
             if !touchesBorder(closed, width: w, height: h) { variants.append((closed, grown, false, toned ? .toned : .closed)) }
         }
         var results: [(Box, Path, Mask)] = []
@@ -874,24 +914,33 @@ enum PipelineLearnedInterior {
     static func fillHoles(_ mask: inout Mask, _ bounds: Box) {
         let w = mask.width
         let bw = bounds.x1 - bounds.x0, bh = bounds.y1 - bounds.y0
-        var outside = [Bool](repeating: false, count: bw * bh), queue: [Int32] = []
-        func visit(_ x: Int, _ y: Int) {
-            let i = y * bw + x
-            guard !outside[i], !mask.on[(y + bounds.y0) * w + x + bounds.x0] else { return }
-            outside[i] = true; queue.append(Int32(i))
+        // Each cell is queued at most once.
+        var outside = [Bool](repeating: false, count: bw * bh)
+        var queue = [Int32](unsafeUninitializedCapacity: bw * bh) { _, count in count = bw * bh }
+        mask.on.withUnsafeMutableBufferPointer { on in
+            outside.withUnsafeMutableBufferPointer { outside in
+                queue.withUnsafeMutableBufferPointer { queue in
+                    var tail = 0
+                    @inline(__always) func visit(_ x: Int, _ y: Int) {
+                        let i = y * bw + x
+                        guard !outside[i], !on[(y + bounds.y0) * w + x + bounds.x0] else { return }
+                        outside[i] = true; queue[tail] = Int32(i); tail += 1
+                    }
+                    for x in 0..<bw { visit(x, 0); visit(x, bh - 1) }
+                    for y in 0..<bh { visit(0, y); visit(bw - 1, y) }
+                    var head = 0
+                    while head < tail {
+                        let i = Int(queue[head]), x = i % bw, y = i / bw
+                        head += 1
+                        if x > 0 { visit(x - 1, y) }
+                        if x + 1 < bw { visit(x + 1, y) }
+                        if y > 0 { visit(x, y - 1) }
+                        if y + 1 < bh { visit(x, y + 1) }
+                    }
+                    for y in 0..<bh { for x in 0..<bw where !outside[y * bw + x] { on[(y + bounds.y0) * w + x + bounds.x0] = true } }
+                }
+            }
         }
-        for x in 0..<bw { visit(x, 0); visit(x, bh - 1) }
-        for y in 0..<bh { visit(0, y); visit(bw - 1, y) }
-        var head = 0
-        while head < queue.count {
-            let i = Int(queue[head]), x = i % bw, y = i / bw
-            head += 1
-            if x > 0 { visit(x - 1, y) }
-            if x + 1 < bw { visit(x + 1, y) }
-            if y > 0 { visit(x, y - 1) }
-            if y + 1 < bh { visit(x, y + 1) }
-        }
-        for y in 0..<bh { for x in 0..<bw where !outside[y * bw + x] { mask.on[(y + bounds.y0) * w + x + bounds.x0] = true } }
     }
 
     /// Bounding box of the on cells inside `within` (window-relative).
@@ -933,21 +982,29 @@ enum PipelineLearnedInterior {
     /// Largest all-on rectangle (histogram stack, rows top to bottom; the first of equal areas), window-relative.
     static func maxRect(_ mask: Mask, _ b: Box) -> Box {
         let w = b.x1 - b.x0
-        var heights = [Int](repeating: 0, count: w), best = 0, rect: Box = (0, 0, 0, 0)
-        var stack: [(start: Int, height: Int)] = []
-        for y in b.y0..<b.y1 {
-            for x in 0..<w { heights[x] = mask.on[y * mask.width + x + b.x0] ? heights[x] + 1 : 0 }
-            stack.removeAll(keepingCapacity: true)
-            for x in 0...w {
-                let current = x < w ? heights[x] : 0
-                var start = x
-                while let top = stack.last, top.height >= current {
-                    stack.removeLast()
-                    start = top.start
-                    let area = top.height * (x - start)
-                    if area > best { best = area; rect = (start + b.x0, y - top.height + 1, x + b.x0, y + 1) }
+        var best = 0, rect: Box = (0, 0, 0, 0)
+        // Heights, then the stack's starts and heights (at most w + 1 entries).
+        var buffer = [Int](repeating: 0, count: 3 * (w + 1))
+        mask.on.withUnsafeBufferPointer { on in
+            buffer.withUnsafeMutableBufferPointer { buffer in
+                let heights = buffer.baseAddress!, starts = heights + (w + 1), stacked = starts + (w + 1)
+                for y in b.y0..<b.y1 {
+                    let row = y * mask.width + b.x0
+                    for x in 0..<w { heights[x] = on[row + x] ? heights[x] + 1 : 0 }
+                    var top = 0
+                    for x in 0...w {
+                        let current = x < w ? heights[x] : 0
+                        var start = x
+                        while top > 0, stacked[top - 1] >= current {
+                            top -= 1
+                            start = starts[top]
+                            let area = stacked[top] * (x - start)
+                            if area > best { best = area; rect = (start + b.x0, y - stacked[top] + 1, x + b.x0, y + 1) }
+                        }
+                        starts[top] = start; stacked[top] = current
+                        top += 1
+                    }
                 }
-                stack.append((start, current))
             }
         }
         return rect
@@ -961,12 +1018,10 @@ enum PipelineLearnedInterior {
         guard let s = text[index] else { return [] }
         let d = Int(profileReach * em)
         let window: Box = (max(0, s.x0 - d), max(0, s.y0 - d), min(grid.width, s.x1 + d), min(grid.height, s.y1 + d))
-        let own = ownBoxes(blocks[index], grid: grid, pad: max(2, Int((em * 0.2).rounded())))
+        let ink = Ink(grid: grid, window: window, paper: paper,
+                      own: ownBoxes(blocks[index], grid: grid, pad: max(2, Int((em * 0.2).rounded()))))
         let others = text.enumerated().compactMap { $0.offset != index ? $0.element : nil }
-        func dirty(_ x: Int, _ y: Int) -> Bool {
-            guard abs(grid.gray(x, y) - paper) > 64 else { return false }
-            return !own.contains { x >= max($0.x0, window.x0) && x < $0.x1 && y >= max($0.y0, window.y0) && y < $0.y1 }
-        }
+        func dirty(_ x: Int, _ y: Int) -> Bool { ink.state[(y - window.y0) * ink.width + x - window.x0] != 0 }
         let clip = panel ?? (0, 0, grid.width, grid.height)
         let e = Double(em)
         return (0..<4).map { side in

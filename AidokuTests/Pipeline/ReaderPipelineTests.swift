@@ -165,6 +165,30 @@ struct ReaderPipelineTests {
     }
 }
 
+/// Paid-request book: an identical request is joined, a different one is sent, a failed one drops out.
+struct PipelinePaidRequestsTests {
+    private func request(_ text: String) -> PipelinePaidRequests.Request {
+        let block = PipelineBlock(id: 1, lines: [], bounds: .zero, polygon: [], vertical: true, readingOrder: 0, sourceText: text)
+        return PipelinePaidRequests.Request(blocks: [block], pageSize: CGSize(width: 10, height: 10), image: nil)
+    }
+
+    @Test func joinsOnlyAMatchingRequestAndForgetsFailures() async throws {
+        let book = PipelinePaidRequests()
+        let sent = book.request(for: "k", request("a"), priority: .prefetch) { _, _ in Task { [] } }
+        #expect(!sent.joined)
+        #expect(book.request(for: "k", request("a"), priority: .prefetch) { _, _ in Task { [] } }.joined)
+        #expect(!book.request(for: "other", request("a"), priority: .prefetch) { _, _ in Task { [] } }.joined)
+        #expect(!book.request(for: "k", request("b"), priority: .prefetch) { _, _ in Task { [] } }.joined)
+        let failed = book.request(for: "f", request("a"), priority: .prefetch) { id, _ in
+            Task { book.remove("f", id: id); throw CancellationError() }
+        }
+        _ = await failed.task.result
+        #expect(!book.request(for: "f", request("a"), priority: .prefetch) { _, _ in Task { [] } }.joined)
+        book.removeAll()
+        #expect(!book.request(for: "k", request("b"), priority: .prefetch) { _, _ in Task { [] } }.joined)
+    }
+}
+
 final class PipelineSentIDs: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [Int] = []
@@ -304,6 +328,33 @@ struct ReaderPipelineAdmissionTests {
         }
         #expect(stored != nil)
         #expect(try await disk.statistics().payloadBytes - before < 512)
+    }
+
+    /// A page left while its provider call runs and then shown again joins that call instead of paying twice.
+    @Test func reenteredPageJoinsItsRunningProviderCall() async throws {
+        let gate = PipelineGate(), calls = PipelineSentIDs()
+        let service = ReaderTranslationPipelineService(
+            translateBlocks: { blocks, _, _, _, _ in
+                calls.append([blocks.count])
+                await gate.wait()
+                return blocks.map { var output = $0; output.translation = "번역"; return output }
+            },
+            diskCache: nil, observesMemoryWarnings: false)
+        var settings = ReaderTranslationSettings(defaults: UserDefaults(suiteName: "PipelineReentry-\(UUID())")!)
+        settings.sourceLanguage = "auto"
+        _ = try await service.residentModels()
+        let page = PipelineSyntheticPages.make()
+        let left = Task { try await service.translatePage(page, cacheKey: "k", settings: settings) }
+        while await gate.waiters == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        left.cancel()
+        await #expect(throws: CancellationError.self) { try await left.value }
+        let back = Task { try await service.translatePage(page, cacheKey: "k", settings: settings) }
+        // Its S1-S4 run again; give it time to reach the provider before the answer arrives.
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        await gate.open()
+        let output = try await back.value
+        #expect(calls.ids.count == 1)
+        #expect(output.image.width == page.width && !output.fromCache)
     }
 
     /// A cancelled joiner returns at once; the shared page keeps running for the other consumer.

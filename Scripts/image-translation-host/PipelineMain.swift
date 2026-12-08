@@ -312,7 +312,7 @@ enum PipelineMain {
             case .ocrOnly: PipelineHooks(predictTranslated: { _ in [] })
             case .replay: PipelineHooks(predictTranslated: {
                 Set(replayed(pageID, $0).filter(PipelineLayout.isPaintable).map(\.id)).intersection(eligible($0))
-            })
+            }, predictOutput: { keepingSource(replayed(pageID, $0), eligible: eligible($0)) })
             case .live: PipelineHooks(predictTranslated: { eligible($0) })
             }
         }

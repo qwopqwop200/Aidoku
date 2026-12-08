@@ -119,7 +119,9 @@ final class PipelineModels: @unchecked Sendable {
     let detectors: PipelineInstancePool<NativeCoreMLDetector>
     let recognition: PipelineRecognitionEngine
     let layout: PipelineRFDETRModel
-    let inpainters: PipelineInstancePool<PipelineAOTModel>
+    /// S7 AOT instances: loaded and warmed beside the page work before S7, so they never delay a page's start.
+    func inpainters() async throws -> PipelineInstancePool<PipelineAOTModel> { try await inpainterSet.value() }
+    private let inpainterSet: RetryingLoad<PipelineInstancePool<PipelineAOTModel>>
     /// S6 glyph classifier.
     let removalMask: PipelineMaskNet
     /// Wall-clock milliseconds spent loading (and warming) each model, for the run summary.
@@ -131,13 +133,13 @@ final class PipelineModels: @unchecked Sendable {
     private let warmUpError: Error?
 
     private init(detectors: [NativeCoreMLDetector], recognition: PipelineRecognitionEngine, layout: PipelineRFDETRModel,
-         inpainters: [PipelineAOTModel], removalMask: PipelineMaskNet, timings: Timings,
+         inpainters: RetryingLoad<PipelineInstancePool<PipelineAOTModel>>, removalMask: PipelineMaskNet, timings: Timings,
          pendingWarmUp: Task<Void, Error>?, warmUpError: Error?) {
         self.detectors = PipelineInstancePool(detectors)
         self.removalMask = removalMask
         self.recognition = recognition
         self.layout = layout
-        self.inpainters = PipelineInstancePool(inpainters)
+        inpainterSet = inpainters
         self.timings = timings
         self.pendingWarmUp = pendingWarmUp
         self.warmUpError = warmUpError
@@ -150,7 +152,8 @@ final class PipelineModels: @unchecked Sendable {
     }
 
     /// Loads all models concurrently, warming each instance as soon as it is loaded. The detectors
-    /// load lazily and finish in `warmUp()`: call it before the first page.
+    /// load lazily and finish in `warmUp()`: call it before the first page. The inpainters finish
+    /// in the background (`inpainters()` waits for them).
     static func load(bundle: Bundle = .main, detectorInstances: Int = 2, inpainterInstances: Int = 2) throws -> PipelineModels {
         let lock = NSLock()
         let timings = Timings()
@@ -170,6 +173,7 @@ final class PipelineModels: @unchecked Sendable {
             }
             return url
         }
+        let inpainterURL = try compiled(PipelineAOTModel.resourceName)
         let detectors = (0..<max(1, detectorInstances)).map { _ in NativeCoreMLDetector(bundle: bundle) }
         // The detectors' lazy program load + first prediction runs beside the other loads.
         let detectorStart = DispatchTime.now().uptimeNanoseconds
@@ -185,10 +189,26 @@ final class PipelineModels: @unchecked Sendable {
                 timings.record("detector", since: detectorStart)
             }
         }()
+        // S7 runs after S1-S6 (and, in the reader, beside the provider call): its load does not gate the set.
+        let inpainters = RetryingLoad<PipelineInstancePool<PipelineAOTModel>> {
+            let start = DispatchTime.now().uptimeNanoseconds
+            defer { timings.record("inpainter", since: start) }
+            let models = try (0..<max(1, inpainterInstances)).map { _ in try PipelineAOTModel(compiledURL: inpainterURL) }
+            let side = warmSide
+            let raster = warmRaster()
+            let mask = (0..<(side * side)).map {
+                (200..<240).contains($0 / side) && (200..<300).contains($0 % side) ? UInt8(255) : 0
+            }
+            // Instances warm concurrently (no page can reach them yet, so off their executors); a failed
+            // warm-up fails the first real restore instead.
+            DispatchQueue.concurrentPerform(iterations: models.count) { index in
+                _ = try? models[index].restoreImage(raster, removal: mask)
+            }
+            return PipelineInstancePool(models)
+        }
         // Independent loads overlap: the set is resident after the slowest one, not their sum.
         var recognition: Result<PipelineRecognitionEngine, Error>?
         var layout: Result<PipelineRFDETRModel, Error>?
-        var inpainters: Result<[PipelineAOTModel], Error>?
         var removalMask: Result<PipelineMaskNet, Error>?
         DispatchQueue.concurrentPerform(iterations: 4) { index in
             switch index {
@@ -205,30 +225,16 @@ final class PipelineModels: @unchecked Sendable {
                 } }
                 lock.withLock { layout = result }
             case 2:
+                // The fitted tables S3-S9 decode on first use: here, instead of inside the first page.
+                timed("tables") { preloadTables() }
+            default:
                 let result = Result { try timed("mask") { try PipelineMaskNet(compiledURL: compiled(PipelineMaskNet.resourceName)) } }
                 lock.withLock { removalMask = result }
-            default:
-                let result = Result { try timed("inpainter") {
-                    let models = try (0..<max(1, inpainterInstances)).map { _ in
-                        try PipelineAOTModel(compiledURL: compiled(PipelineAOTModel.resourceName))
-                    }
-                    let side = warmSide
-                    let raster = warmRaster()
-                    let mask = (0..<(side * side)).map {
-                        (200..<240).contains($0 / side) && (200..<300).contains($0 % side) ? UInt8(255) : 0
-                    }
-                    // Instances warm concurrently (no page can reach them yet, so off their executors).
-                    DispatchQueue.concurrentPerform(iterations: models.count) { index in
-                        warm { _ = try models[index].restoreImage(raster, removal: mask) }
-                    }
-                    return models
-                } }
-                lock.withLock { inpainters = result }
             }
         }
         do {
             return try PipelineModels(detectors: detectors, recognition: recognition!.get(), layout: layout!.get(),
-                                      inpainters: inpainters!.get(), removalMask: removalMask!.get(),
+                                      inpainters: inpainters, removalMask: removalMask!.get(),
                                       timings: timings, pendingWarmUp: detectorWarm,
                                       warmUpError: lock.withLock { warmError })
         } catch {
@@ -237,11 +243,56 @@ final class PipelineModels: @unchecked Sendable {
         }
     }
 
+    private static func preloadTables() {
+        _ = PipelineLineKeep.shared
+        _ = PipelineLineAssembly.model
+        _ = PipelineLineBoxes.shared
+        _ = PipelineLineEndClassifier.shared
+        _ = PipelineParagraphGrouping.Model.shared
+        _ = PipelineInteriorModel.shared
+        _ = PipelineFontCorrection.model
+        _ = PipelineStyleParameters.fillPass1
+        _ = PipelineStyleParameters.outlinePage
+        _ = PipelineOutlineWidthModel.shared
+        _ = PipelineFillPeakRanker.shared
+    }
+
     /// Finishes the warm-up `load` started (every instance's cold first prediction), so the first
     /// real page does not pay Core ML's first-prediction compilation.
     func warmUp() async throws {
         try await pendingWarmUp?.value
         if let warmUpError { throw warmUpError }
+    }
+
+    /// One blocking load at a time, on a global queue (off the cooperative pool), started at once; a
+    /// failed load is retried by the next caller.
+    private final class RetryingLoad<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private let body: @Sendable () throws -> Value
+        private var task: Task<Value, Error>
+
+        init(_ body: @escaping @Sendable () throws -> Value) {
+            self.body = body
+            task = Self.start(body)
+        }
+
+        private static func start(_ body: @escaping @Sendable () throws -> Value) -> Task<Value, Error> {
+            Task {
+                try await withCheckedThrowingContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async { continuation.resume(with: Result { try body() }) }
+                }
+            }
+        }
+
+        func value() async throws -> Value {
+            let current = lock.withLock { task }
+            do {
+                return try await current.value
+            } catch {
+                lock.withLock { if task == current { task = Self.start(body) } }
+                throw error
+            }
+        }
     }
 
     /// Per-model load milliseconds, filled while loads (and the detectors' deferred one) finish.

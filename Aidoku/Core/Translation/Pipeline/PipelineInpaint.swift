@@ -419,7 +419,7 @@ enum PipelineInpaint {
             guard let raster = source.take() else { throw PipelineAOTModel.Failure.maskSize }
             return raster.rgba
         }
-        return try await models.inpainters.with { model in
+        return try await models.inpainters().with { model in
             try await model.executor.run { try model.restorePixels(source, removal: mask, canvas: canvas) }
         }
     }
