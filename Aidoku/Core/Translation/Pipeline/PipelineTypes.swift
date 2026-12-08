@@ -100,13 +100,19 @@ struct PipelineRowSpans: Sendable, Codable, Equatable {
 
     var bottom: CGFloat { top + CGFloat(halfWidths.count) * step }
 
-    /// The narrowest half-width over the rows that [y0, y1) touches; 0 outside the spans.
+    /// The narrowest half-width over the rows that [y0, y1) touches; 0 outside the spans. A one-row notch
+    /// under half as wide as both neighbours (a speck on the paper) reads as the narrower one (page 0379: one 58 px
+    /// row among 145 px rows held a balloon's lines to 104 px).
     func halfWidth(_ y0: CGFloat, _ y1: CGFloat) -> CGFloat {
         guard step > 0, y0 >= top - 0.01, y1 <= bottom + 0.01, y1 > y0 else { return 0 }
         let first = max(0, Int(((y0 - top) / step).rounded(.down)))
         let last = min(halfWidths.count - 1, Int(((y1 - top) / step).rounded(.up)) - 1)
         guard first <= last else { return 0 }
-        return halfWidths[first...last].min() ?? 0
+        return (first...last).map { row in
+            guard row > 0, row < halfWidths.count - 1 else { return halfWidths[row] }
+            let side = min(halfWidths[row - 1], halfWidths[row + 1])
+            return halfWidths[row] < 0.5 * side ? side : halfWidths[row]
+        }.min() ?? 0
     }
 }
 
