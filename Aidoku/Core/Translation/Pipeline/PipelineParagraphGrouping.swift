@@ -242,8 +242,10 @@ enum PipelineParagraphGrouping {
                 head = abs(b.v0 - a.v0) / w
             }
             // A line several times thicker than its partner and than the page's lines is detector art (an SFX box):
-            // no GT paragraph mixes lines over 2.72x apart.
-            if wr > 3, max(a.relative, b.relative) > 2 { continue }
+            // no GT paragraph mixes lines over 2.72x apart. Unless both sit in one RF text box and one RF balloon, neither
+            // junk: there the thick line is columns the detector boxed as one (page 0314: three columns read as one 79 px line).
+            let sameBox = a.textBox != nil && a.textBox == b.textBox && a.balloon != nil && a.balloon == b.balloon && !a.junk && !b.junk
+            if wr > 3, max(a.relative, b.relative) > 2, !sameBox { continue }
             let rankI = c.kind == .next ? gap - outGap[c.i] : 0, rankJ = c.kind == .next ? gap - inGap[c.j] : 0
             let regionsDiffer = !a.regions.isEmpty && !b.regions.isEmpty && a.regions.isDisjoint(with: b.regions)
             let isFallback = fallback.contains(Pair(i: c.i, j: c.j))
@@ -263,6 +265,8 @@ enum PipelineParagraphGrouping {
             // paragraph (page 0392: a two-row title the layout detector boxed as neither text nor balloon, so the resolver read 0.21).
             core = core || (c.kind == .next && !a.vertical && junk == 0 && abs(gap) < 0.1 && head < 0.15 && wr < 1.1 && ov >= 0.9
                 && a.regions.isEmpty && b.regions.isEmpty)
+            // The detector's multi-column line beside its own text box's columns, level with them (page 0314).
+            core = core || (wr > 3 && sameBox && a.vertical && b.vertical && c.kind != .stacked && ov >= 0.9 && gap < 0.45)
             // Stage 2 on link-like pairs (a column further away never joins directly); stage 3 in the unsure band.
             let eligible = c.kind != .next || min(rankI, rankJ) <= 0.3 || isFallback
             var p: CGFloat = 1, resolved = isFallback
