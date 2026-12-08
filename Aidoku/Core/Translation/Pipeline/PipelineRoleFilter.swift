@@ -122,10 +122,18 @@ enum PipelineRoleFilter {
                                 log(1 + CGFloat(characters)), confidence, block.role == .narration ? 1 : 0,
                                 log(1 + CGFloat(block.lines.count))]
             let z = zip(x, artWeights).reduce(artBias) { $0 + $1.0 * $1.1 }
-            guard 1 / (1 + exp(-z)) >= artAbove else { return block }
+            guard 1 / (1 + exp(-z)) >= artAbove || misread(block, confidence: confidence) else { return block }
             var block = block
             block.role = .background
             return block
+        }
+    }
+
+    /// A vertical column read as Latin letters and symbols only (no kana or Han), under 0.5 mean OCR confidence,
+    /// outside any detected balloon: art or Japanese misread, not text to translate (pages 0005, 0121, 0473).
+    static func misread(_ block: PipelineBlock, confidence: CGFloat) -> Bool {
+        block.vertical && confidence < 0.5 && block.detectedBalloon == nil && !block.sourceText.unicodeScalars.contains {
+            (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) || (0xFF66...0xFF9F).contains($0.value)
         }
     }
 
