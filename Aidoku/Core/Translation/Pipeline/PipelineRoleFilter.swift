@@ -37,6 +37,15 @@ enum PipelineRoleFilter {
         let text = block.sourceText
         let letters = text.filter { $0.isLetter || $0.isNumber }.count
         if block.role == .sfx, letters < sfxSpeechLetters, !text.contains(where: "「」『』".contains) { return true }
+        // Marks alone ("…", "・・") are speech only in a detected balloon or in speech brackets; elsewhere they are a sound
+        // effect or specks the detector took for text, left as drawn (pages 0528, 0658, 0696; 0519 "「…」" stays painted).
+        if letters == 0, block.detectedBalloon == nil, !text.contains(where: "「」『』".contains),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        // One mark alone ("?", "!") in a box about one glyph square reads the same untranslated: left as drawn
+        // (pages 0672, 0654; 0723's "！" in a 1:4 box stays painted).
+        let marks = text.filter { !$0.isWhitespace }
+        if letters == 0, marks.count == 1, !"「」『』".contains(marks.first!),
+           max(block.bounds.width, block.bounds.height) <= 1.5 * min(block.bounds.width, block.bounds.height) { return true }
         // Short Latin text the LLM calls speech is painted; digits alone (page numbers) stay source.
         if block.role == .dialogue || block.role == .narration, text.contains(where: \.isLetter) { return false }
         return (1...latinLetters).contains(letters) && !text.unicodeScalars.contains {
@@ -74,7 +83,12 @@ enum PipelineRoleFilter {
             guard block.translation != nil else { return block }
             let speech = block.role == .sfx && keepsSource(block)
                 && evidence(.balloon, block.bounds) >= rescueBalloon && evidence(.sfx, block.bounds) < rescueSFX
-            guard speech || lettering(block) else { return block }
+            // Translated text of 10 letters or more the LLM called background inside a detected balloon is speech
+            // (page 0447: a 12-letter line in its balloon left untranslated; pages 0191, 0488, 0558, 0559, 0661, 0817 hold 4 to 9-letter background left as drawn).
+            let letters = block.sourceText.filter { $0.isLetter || $0.isNumber }.count
+            let boxed = block.role == .background && block.detectedBalloon != nil && letters >= 10
+                && !(block.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard speech || lettering(block) || boxed else { return block }
             var block = block
             block.role = .dialogue
             return block

@@ -33,6 +33,27 @@ enum PipelineRemovalMask {
                      probability: probability)
     }
 
+    /// A line `spare` keeps unerased lies inside an erased line at least this many times its area.
+    static let oversizedLine: CGFloat = 4
+
+    /// Lines of blocks left as they are (`kept`, not translated) that only an oversized line of an erased block covers
+    /// stay unerased (page 0229: an untranslated English line inside an 811 x 154 px narration line box).
+    static func spare(_ mask: inout [UInt8], width: Int, height: Int, kept: [PipelineBlock], erased: [PipelineBlock]) {
+        guard mask.count == width * height else { return }
+        let lines = erased.flatMap(\.lines).map(\.bounds)
+        let page = CGRect(x: 0, y: 0, width: width, height: height)
+        for line in kept.flatMap(\.lines).map(\.bounds) {
+            let area = line.width * line.height
+            let covering = lines.filter { $0.intersects(line) }
+            guard area > 0, !covering.isEmpty, covering.allSatisfy({ $0.width * $0.height >= oversizedLine * area }) else { continue }
+            let box = line.insetBy(dx: -2, dy: -2).intersection(page).integral
+            guard !box.isNull, box.width >= 1, box.height >= 1 else { continue }
+            for y in Int(box.minY)..<min(height, Int(box.maxY)) {
+                for x in Int(box.minX)..<min(width, Int(box.maxX)) { mask[y * width + x] = 0 }
+            }
+        }
+    }
+
     /// Largest page (pixels) converted to RGBA for the mask (same as `PipelinePageRaster`'s 16384 x 16384).
     static let maximumPagePixels = 16_384 * 16_384
 

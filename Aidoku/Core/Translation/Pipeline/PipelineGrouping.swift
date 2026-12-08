@@ -214,6 +214,8 @@ private extension CGRect {
 extension PipelineGrouping {
     static let columnTop: CGFloat = 0.1, columnHeight: CGFloat = 1.5, columnWidth: CGFloat = 1.25, columnGap: CGFloat = 2.5
     static let columnTightGap: CGFloat = 1.05, columnWidePitch: CGFloat = 1.38, columnClose = 6
+    /// Stacked pieces of one column: share of the narrower width they overlap in x, and the most gap (em) between them.
+    static let columnStack: CGFloat = 0.8, columnStackGap: CGFloat = 0.5
 
     static func mergeColumns(_ blocks: [PipelineBlock], raster: PipelineGrayRaster?, pageSize: CGSize,
                              layout: [PipelineLayoutRegion], direction: PipelineReadingDirection) -> [PipelineBlock] {
@@ -236,6 +238,17 @@ extension PipelineGrouping {
                 let ea = em[i]!, eb = em[j]!, e = min(ea, eb)
                 guard e > 0, a.height > 0, b.height > 0 else { continue }
                 let gap = max(a.minX, b.minX) - min(a.maxX, b.maxX)
+                // One column broken in two, one piece under the other (page 0193): same x span, touching or overlapping.
+                let across = min(a.maxX, b.maxX) - max(a.minX, b.minX)
+                if blocks[i].role != .sfx, blocks[j].role != .sfx, across >= columnStack * min(a.width, b.width),
+                   max(a.width, b.width) / min(a.width, b.width) <= columnWidth,
+                   let wa = blocks[i].lines.map(\.bounds.width).max(), let wb = blocks[j].lines.map(\.bounds.width).max(),
+                   max(wa, wb) / max(1, min(wa, wb)) <= columnWidth,
+                   max(a.minY, b.minY) - min(a.maxY, b.maxY) <= columnStackGap * min(wa, wb) {
+                    parent[root(j)] = root(i)
+                    merged = true
+                    continue
+                }
                 guard abs(a.minY - b.minY) <= columnTop * e, max(a.height, b.height) / min(a.height, b.height) <= columnHeight,
                       gap > 0, gap <= columnGap * e, max(ea, eb) / e <= columnWidth else { continue }
                 var pitches: [CGFloat] = []

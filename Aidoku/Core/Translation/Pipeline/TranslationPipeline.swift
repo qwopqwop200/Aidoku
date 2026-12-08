@@ -335,7 +335,9 @@ enum TranslationPipeline {
                 timings.stages[Stage.speculationMiss] = 1
                 // Free the stale speculative background and mask before recomputing them.
                 back.erased = nil
-                let recomputed = await erase(page, paintable: paintable, layout: layout,
+                let recomputed = await erase(page, paintable: paintable,
+                                             kept: blocks.filter { $0.role != .background && !paintable.map(\.id).contains($0.id) },
+                                             layout: layout,
                                              raster: decodePixels(page.image).raster.map(PipelineRasterHandoff.init), models: models,
                                              capturesBackground: hooks.capturesBackground, checkpoints: hooks.checkpoints)
                 timings.stages.merge(recomputed.stages) { $0 + $1 }
@@ -441,7 +443,8 @@ enum TranslationPipeline {
         back.paintable = paintable
         // Skipped when the page was cancelled or S5 already failed (the result would be discarded).
         async let erased: Erased? = paintable.isEmpty || Task.isCancelled || stop.isRaised ? nil
-            : erase(page, paintable: paintable, layout: layout, raster: handoff, models: models,
+            : erase(page, paintable: paintable, kept: blocks.filter { $0.role != .background && !paintable.map(\.id).contains($0.id) },
+                    layout: layout, raster: handoff, models: models,
                     capturesBackground: hooks.capturesBackground, checkpoints: hooks.checkpoints)
         back.styled = await timings.record(Stage.style) { PipelineStyle.estimate(page, blocks: blocks, raster: raster) }
         // S7 then restores into the page bytes instead of a copy.
@@ -455,14 +458,14 @@ enum TranslationPipeline {
         return back
     }
 
-    private static func erase(_ page: PipelinePage, paintable: [PipelineBlock], layout: [PipelineLayoutRegion],
+    private static func erase(_ page: PipelinePage, paintable: [PipelineBlock], kept: [PipelineBlock] = [], layout: [PipelineLayoutRegion],
                               raster: PipelineRasterHandoff?, models: PipelineModels, capturesBackground: Bool,
                               checkpoints: PipelineCheckpoints? = nil) async -> Erased {
         var timings = PipelineTimings()
         var erased = Erased()
         let saved = checkpoints?.savedErase(for: paintable)
         erased.paintable = paintable.map(\.id)
-        let removal = await timings.record(Stage.mask) {
+        var removal = await timings.record(Stage.mask) {
             if let saved { return saved.removal }
             let probability = probabilityObserver.map { observer in
                 { (values: [UInt16]) in observer(page.id, page.width, page.height, values) }
@@ -475,6 +478,7 @@ enum TranslationPipeline {
             return PipelineRemovalMask.build(page, blocks: paintable, layout: layout, net: models.removalMask,
                                              probability: probability)
         }
+        PipelineRemovalMask.spare(&removal, width: page.width, height: page.height, kept: kept, erased: paintable)
         removalObserver?(page.id, page.width, page.height, removal, paintable.map(\.id))
         if checkpoints != nil { erased.removal = removal }
         if capturesBackground { erased.regions = PipelineBackgroundPatch.regions(removal: removal, width: page.width, height: page.height) }

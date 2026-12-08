@@ -259,6 +259,10 @@ enum PipelineParagraphGrouping {
             core = core || (isFallback && a.vertical && gap < 0.55)
             core = core || (c.kind == .overlap && junk == 0 && wr < 2 && ov >= 0.8 && !regionsDiffer)
             core = core || (c.kind != .stacked && junk == 1 && ov >= 0.8 && gap < 0.5 && wr < 1.3)
+            // Horizontal rows touching edge to edge, heads aligned and one thickness, with no RF box to say otherwise, are one
+            // paragraph (page 0392: a two-row title the layout detector boxed as neither text nor balloon, so the resolver read 0.21).
+            core = core || (c.kind == .next && !a.vertical && junk == 0 && abs(gap) < 0.1 && head < 0.15 && wr < 1.1 && ov >= 0.9
+                && a.regions.isEmpty && b.regions.isEmpty)
             // Stage 2 on link-like pairs (a column further away never joins directly); stage 3 in the unsure band.
             let eligible = c.kind != .next || min(rankI, rankJ) <= 0.3 || isFallback
             var p: CGFloat = 1, resolved = isFallback
@@ -316,14 +320,38 @@ enum PipelineParagraphGrouping {
                 if rows.count >= 2 { out += [Pair(i: i, j: j)] + rows.map { Pair(i: i, j: $0) } }
             }
         }
+        // A row lying on the heads of two or more columns as thick as it (bottom within a third of a column of their
+        // tops, over a third of each column's width) is those heads read across: it joins them (page 0746: three
+        // columns' first two letters detected as two rows and left a paragraph of their own).
+        for (m, r) in lines.enumerated() where !r.vertical && !r.junk {
+            let heads = lines.indices.filter { k in
+                let c = lines[k]
+                guard c.vertical, !c.junk, c.width / r.width > 0.7, c.width / r.width < 1.4 else { return false }
+                let x0 = -c.u1, x1 = -c.u0
+                return min(r.v1, x1) - max(r.v0, x0) > 0.3 * c.width && abs(c.v0 - r.u1) < c.width / 3
+            }
+            guard heads.count >= 2 else { continue }
+            out += heads.map { Pair(i: $0, j: m) }
+            // A second detection of the same heads (a row box holding most of this row) goes with them.
+            for (k, d) in lines.enumerated() where k != m && !d.vertical {
+                let area = (min(r.u1, d.u1) - max(r.u0, d.u0)) * (min(r.v1, d.v1) - max(r.v0, d.v0))
+                if min(r.u1, d.u1) > max(r.u0, d.u0), min(r.v1, d.v1) > max(r.v0, d.v0), area > 0.6 * (r.u1 - r.u0) * (r.v1 - r.v0) {
+                    out.append(Pair(i: m, j: k))
+                }
+            }
+        }
         return out
     }
 
     /// Reading order and outline of one paragraph.
     private static func assemble(_ members: [Int], _ inputs: [Input]) -> Group {
-        let vertical = inputs[members[0]].vertical
+        // The orientation most members share; the first member's on a tie (page 0746: two column heads read as rows
+        // came first and set four columns as a horizontal paragraph).
+        let columns = members.filter { inputs[$0].vertical }.count
+        let vertical = 2 * columns == members.count ? inputs[members[0]].vertical : 2 * columns > members.count
+        let aligned = members.filter { inputs[$0].vertical == vertical }
         // Opposed or non-finite axes (overflowing polygon coordinates) can sum to no direction.
-        let direction = unit(members.reduce(CGPoint.zero) { let a = axis(inputs[$1]); return .init(x: $0.x+a.x, y: $0.y+a.y) })
+        let direction = unit(aligned.reduce(CGPoint.zero) { let a = axis(inputs[$1]); return .init(x: $0.x+a.x, y: $0.y+a.y) })
             .flatMap { $0.x.isFinite && $0.y.isFinite ? $0 : nil }
             ?? (vertical ? CGPoint(x: 0, y: 1) : CGPoint(x: 1, y: 0))
         let (a, c, cross) = intervals(members.flatMap { inputs[$0].polygon }, direction, vertical)

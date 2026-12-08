@@ -55,6 +55,7 @@ enum PipelinePainter {
         let page = CGRect(x: 0, y: 0, width: width, height: height)
         configure(context, height: height, page: page)
         let byID = Dictionary(blocks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let house = houseOutline(blocks)
         let metrics = PipelineLayout.metrics()
         var fonts: [String: CTFont] = [:]
         let jobs: [Job] = placed.compactMap { item -> Job? in
@@ -65,8 +66,8 @@ enum PipelinePainter {
             // Sampled before any text is drawn, so every job reads the restored background.
             let samples = sampledColours(context, under: item.frame)
             let paint = legible(block: block, fontPixels: item.fontPixels, background: sampledBackground(context, under: item.frame),
-                                samples: samples)
-            return Job(item: item, block: block, font: font, clip: item.bounds.insetBy(dx: -2, dy: -2).intersection(page),
+                                samples: samples, house: house)
+            return Job(item: item, block: block, font: font, clip: item.bounds.insetBy(dx: -paint.reach, dy: -paint.reach).intersection(page),
                        paint: paint)
         }
         let groups = independentGroups(jobs.map(\.clip))
@@ -169,6 +170,8 @@ enum PipelinePainter {
         var fill: CGColor
         var stroke: CGColor?
         var strokeWidth: CGFloat
+        /// How far (px) the drawing may run past the frame: 2, or a page-colour halo's whole width.
+        var reach: CGFloat = 2
     }
 
     // MARK: - Legibility
@@ -179,6 +182,12 @@ enum PipelinePainter {
     static func haloWidth(_ fontPixels: CGFloat) -> CGFloat { min(2, max(1, fontPixels * 0.06)) }
     /// Share of the frame's samples on low-contrast ground that earns the text an outline.
     static let mixedShare: CGFloat = 0.1
+    /// Text this large (px) takes a `largeHaloEm` halo on mixed ground instead of 2 px.
+    static let largeHalo: CGFloat = 75, largeHaloEm: CGFloat = 0.08
+    /// Text this large (px) on ground under `camouflaged` contrast takes a `largeHaloEm` halo.
+    static let camouflagedHalo: CGFloat = 40, camouflaged: CGFloat = 1.4
+    /// Width (em) of a halo in the page's own outline colour.
+    static let houseHaloEm: CGFloat = 0.12
 
     static func luminance(_ rgb: PipelineRGB) -> CGFloat {
         func linear(_ value: UInt8) -> CGFloat {
@@ -196,14 +205,18 @@ enum PipelinePainter {
     /// The source style made legible on `background`: low-contrast text without a source outline that
     /// separates it from its fill gets the black or white outline that best separates fill (0.85) and
     /// background (0.15). A source outline is the artist's choice for that background and is kept.
-    static func legible(block: PipelineBlock, fontPixels: CGFloat, background: PipelineRGB?, samples: [PipelineRGB] = []) -> Paint {
-        let style = legibleStyle(block: block, fontPixels: fontPixels, background: background, samples: samples)
-        return Paint(fill: color(style.fill), stroke: style.stroke.map(color), strokeWidth: style.strokeWidth)
+    static func legible(block: PipelineBlock, fontPixels: CGFloat, background: PipelineRGB?, samples: [PipelineRGB] = [],
+                        house: PipelineRGB? = nil) -> Paint {
+        let style = legibleStyle(block: block, fontPixels: fontPixels, background: background, samples: samples, house: house)
+        // A halo in the page's outline colour is drawn whole; other halos keep the 2 px reach they were tuned with.
+        let paged = house != nil && style.stroke == house && block.style?.strokeColor != house
+        return Paint(fill: color(style.fill), stroke: style.stroke.map(color), strokeWidth: style.strokeWidth,
+                     reach: paged ? max(2, style.strokeWidth + 1) : 2)
     }
 
     /// `legible` in sRGB bytes (without a style: black text with a white outline).
     static func legibleStyle(block: PipelineBlock, fontPixels: CGFloat, background: PipelineRGB?,
-                             samples: [PipelineRGB] = []) -> (fill: PipelineRGB, stroke: PipelineRGB?, strokeWidth: CGFloat) {
+                             samples: [PipelineRGB] = [], house: PipelineRGB? = nil) -> (fill: PipelineRGB, stroke: PipelineRGB?, strokeWidth: CGFloat) {
         let black = PipelineRGB(r: 0, g: 0, b: 0), white = PipelineRGB(r: 255, g: 255, b: 255)
         let fill = block.style?.textColor ?? black
         let stroke = block.style == nil ? white : block.style?.strokeColor
@@ -214,7 +227,9 @@ enum PipelinePainter {
             // Part of the frame on low-contrast ground (text run over dark art from a light plate) counts as that
             // ground when it is at least `mixedShare` of the samples (page 0146: black text half over dark art).
             let low = samples.filter { contrast(text, $0) < minimumContrast }
-            guard !samples.isEmpty, CGFloat(low.count) >= mixedShare * CGFloat(samples.count) else { return (fill, stroke, width) }
+            // Large text takes it from any low sample: a halo at its size stays visible (page 0200).
+            let least = fontPixels >= largeHalo ? 1 : mixedShare * CGFloat(samples.count)
+            guard !samples.isEmpty, !low.isEmpty, CGFloat(low.count) >= least else { return (fill, stroke, width) }
             func median(_ values: [UInt8]) -> UInt8 { values.sorted()[values.count / 2] }
             background = PipelineRGB(r: median(low.map(\.r)), g: median(low.map(\.g)), b: median(low.map(\.b)))
         }
@@ -222,9 +237,34 @@ enum PipelinePainter {
             return (fill, stroke, width)
         }
         func score(_ edge: PipelineRGB) -> CGFloat { 0.85 * contrast(text, edge) + 0.15 * contrast(background, edge) }
-        let edge = score(black) >= score(white) ? black : white
+        var edge = score(black) >= score(white) ? black : white
+        // The page's own outline colour instead when it is a different tone and still parts the fill (pages 0256, 0282:
+        // orange lines over orange hair took a black halo beside the page's white-outlined lettering).
+        if let house, contrast(house, edge) >= 3, contrast(text, house) >= minimumContrast {
+            // Thicker than a black or white halo: the page's tone sits closer to the art behind it.
+            return (fill, house, max(width, fontPixels * houseHaloEm))
+        }
         // A partly covered frame takes the widest halo the clip holds: its ground changes under the line.
-        return (fill, edge, max(width, mixed ? 2 : haloWidth(fontPixels)))
+        // Large text keeps a mixed-ground halo in proportion (page 0200: 2 px lost round 79 px letters over art).
+        let partial: CGFloat = fontPixels >= largeHalo ? fontPixels * largeHaloEm : 2
+        // Text from 40 px with no source outline on its own colour (contrast under 1.4) takes the `largeHaloEm` halo too: 2 px round 50 px
+        // letters left them unread (pages 0256, 0425: orange text on orange art).
+        if !mixed, width == 0, fontPixels >= camouflagedHalo, contrast(text, background) < camouflaged {
+            return (fill, edge, max(width, fontPixels * largeHaloEm))
+        }
+        return (fill, edge, max(width, mixed ? partial : haloWidth(fontPixels)))
+    }
+
+    /// The outline colour most of the page's outlined source lettering uses (nil when none has one).
+    static func houseOutline(_ blocks: [PipelineBlock]) -> PipelineRGB? {
+        var counts: [Int: (PipelineRGB, Int)] = [:]
+        for block in blocks {
+            guard let style = block.style, let outline = style.strokeColor, style.strokeWidth > 0 else { continue }
+            let key = Int(outline.r / 32) << 6 | Int(outline.g / 32) << 3 | Int(outline.b / 32)
+            counts[key] = (counts[key]?.0 ?? outline, (counts[key]?.1 ?? 0) + 1)
+        }
+        // Ties go to the lower colour key, so the pick never depends on dictionary order.
+        return counts.max { ($0.value.1, -$0.key) < ($1.value.1, -$1.key) }?.value.0
     }
 
     /// What `paint(pixels:)` will paint each placed block with over the restored background in `pixels`
@@ -234,6 +274,7 @@ enum PipelinePainter {
         guard width > 0, height > 0, pixels.count == width * height * 4, !placed.isEmpty,
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return [] }
         let byID = Dictionary(blocks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let house = houseOutline(blocks)
         return pixels.withUnsafeMutableBytes { bytes -> [PipelinePaintRecord] in
             guard let context = bitmap(bytes.baseAddress, width: width, height: height, bytesPerRow: width * 4, space: space) else {
                 return []
@@ -242,7 +283,7 @@ enum PipelinePainter {
                 guard item.fontPixels.isFinite, item.fontPixels > 0, let block = byID[item.blockID] else { return nil }
                 let background = sampledBackground(context, under: item.frame)
                 let style = legibleStyle(block: block, fontPixels: item.fontPixels, background: background,
-                                         samples: sampledColours(context, under: item.frame))
+                                         samples: sampledColours(context, under: item.frame), house: house)
                 return PipelinePaintRecord(blockID: item.blockID, fill: style.fill, stroke: style.stroke, strokeWidth: style.strokeWidth,
                                            background: background)
             }
