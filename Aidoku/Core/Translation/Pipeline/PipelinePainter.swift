@@ -253,7 +253,7 @@ enum PipelinePainter {
             return (fill, stroke, width)
         }
         func score(_ edge: PipelineRGB) -> CGFloat { 0.85 * contrast(text, edge) + 0.15 * contrast(background, edge) }
-        var edge = score(black) >= score(white) ? black : white
+        let edge = score(black) >= score(white) ? black : white
         // The page's own outline colour instead when it is a different tone and still parts the fill (pages 0256, 0282:
         // orange lines over orange hair took a black halo beside the page's white-outlined lettering).
         if let house, contrast(house, edge) >= 3, contrast(text, house) >= minimumContrast {
@@ -405,13 +405,6 @@ enum PipelinePainter {
         CGColor(srgbRed: CGFloat(rgb.r) / 255, green: CGFloat(rgb.g) / 255, blue: CGFloat(rgb.b) / 255, alpha: 1)
     }
 
-    /// Fill and optional stroke colours; without a style, black text with a white outline.
-    static func paints(for block: PipelineBlock) -> (fill: CGColor, stroke: CGColor?) {
-        guard let style = block.style else {
-            return (CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1), CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
-        }
-        return (color(style.textColor), style.strokeColor.map(color))
-    }
 
     /// Baseline origins (top-left page coordinates) and shaped lines: one per horizontal line, one
     /// per vertical character.

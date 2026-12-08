@@ -147,7 +147,6 @@ enum PipelineLayout {
         // (`ground`) on each side it fills, clear of other text and boxes (page 0305: a gray balloon's box 37 px short
         // held 14 blocks at 45.5 px). Kept where no block ends smaller and one ends larger.
         let plain = settle(blocks, pageSize: pageSize, hold: hold)
-        let page = CGRect(origin: .zero, size: pageSize)
         let before = Dictionary(plain.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
         let paintable = blocks.filter(isPaintable)
         let plan = PipelineCohort.plan(paintable, sources: paintable.map(sourcePixels), capRatio: { capRatio($0) }, floor: floorPixels)
@@ -380,18 +379,11 @@ enum PipelineLayout {
         }
         // Families: members are re-fitted at the family size (earlier frames, else all), kept when no larger and clear.
         let firstFits = placed.map(\.fontPixels)
-        var sizes = plan.cohorts.map {
+        let sizes = plan.cohorts.map {
             PipelineCohort.familySize(cap: plan.caps[$0[0]], fits: $0.map { placed[$0].fontPixels },
                                       vertical: $0.map { paintable[$0].vertical }, share: tuning.layoutFamilyShare)
         }
         let firstSizes = sizes
-        // One page scale (off by default): every family takes the smallest family step.
-        if tuning.layoutPageScale >= 0.5,
-           let scale = zip(plan.cohorts, sizes).compactMap({ group, size in size.map { $0 / plan.caps[group[0]] } }).min() {
-            sizes = zip(plan.cohorts, sizes).map { group, size in
-                size.map { _ in max(min(plan.caps[group[0]], PipelineCohort.minimumPixels), (plan.caps[group[0]] * scale * 4).rounded(.down) / 4) }
-            }
-        }
         // Words of `splitWordLength` graphemes or more may split when that keeps a family's size.
         func splits(_ index: Int) -> Bool {
             texts[index].paragraphs.joined().contains { $0.characters.count >= splitWordLength }

@@ -10,9 +10,8 @@ import Foundation
 //    within 1.08x. Members share the cap median source x largest cap ratio.
 // 4. After the fits, a family takes the largest cap step (1 ... 0.65, >= 12 px) that
 //    `layoutFamilyShare` of its members reached (default 1: every member, so a family paints at one
-//    size); below 1 the tightest rest keep their own smaller fit. Members below the last step keep theirs. With
-//    `layoutPageScale` the page takes the smallest family step. A lower re-fit of a member that
-//    reached the step pulls its family down. Members only shrink; a horizontal fit pulls vertical
+//    size); below 1 the tightest rest keep their own smaller fit. Members below the last step keep theirs.
+//    A lower re-fit of a member that reached the step pulls its family down. Members only shrink; a horizontal fit pulls vertical
 //    members down to no less than 0.95x their smallest fit.
 enum PipelineCohort {
     static let snapRatio: CGFloat = 1.08

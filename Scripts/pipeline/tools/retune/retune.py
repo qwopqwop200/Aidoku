@@ -34,7 +34,7 @@ DEFAULTS = dict(layoutTextFloor=0.25, layoutSFXFloor=0.20, layoutFrameFloor=0.50
                 roleRescueBalloon=0.5, roleRescueSFX=0.1,
                 interiorHorizontalReach=8, interiorVerticalReach=3, interiorFrameScore=0.7,
                 maskThreshold=0.31, maskDilation=6, lineEndExtension=0.5, lineEndMargin=0.35, fontLevel=0.02845,
-                layoutBalloonInset=0.02, layoutBalloonCap=1.35, layoutWholeWordRatio=0.68, layoutTallWidth=1.7, layoutPageScale=0.0,
+                layoutBalloonInset=0.02, layoutBalloonCap=1.35, layoutWholeWordRatio=0.68, layoutTallWidth=1.7,
                 layoutFamilyShare=1.0, layoutSpanWhole=0.9, layoutOneLine=0.0, paintContrast=3.0, paintOutlineKeep=2.0, layoutFrameGap=0.5, layoutGrow=1.0, layoutBalloonSpill=1.0, layoutBalloonWide=1.0, layoutBalloonCentre=1.0, layoutConfine=1.0)
 # knob: (step, lower, upper, kind). Order = pipeline order, so later knobs are fitted on top of earlier ones.
 # kind 'render' = decided on compare.py + merge GT; 'mask' = mscore (S6 vs GT glyphs) with render as guard;
@@ -85,10 +85,10 @@ FROM = dict(fragmentConfidence='s4', roleSFXScore='s4', roleBalloonScore='s4',  
             roleRescueBalloon='s5', roleRescueSFX='s5',                                 # rescue after S5
             maskThreshold='s5', maskDilation='s5', lineEndExtension='s5', lineEndMargin='s5',  # S6
             fontLevel='s8', layoutBalloonInset='s8', layoutBalloonCap='s8', layoutWholeWordRatio='s8',  # S8 / S9
-            layoutTallWidth='s8', layoutFamilyShare='s8', layoutSpanWhole='s8', layoutOneLine='s8', paintContrast='s8', paintOutlineKeep='s8', layoutFrameGap='s8', layoutGrow='s8', layoutBalloonSpill='s8', layoutBalloonWide='s8', layoutBalloonCentre='s8', layoutConfine='s8', layoutPageScale='s8')
+            layoutTallWidth='s8', layoutFamilyShare='s8', layoutSpanWhole='s8', layoutOneLine='s8', paintContrast='s8', paintOutlineKeep='s8', layoutFrameGap='s8', layoutGrow='s8', layoutBalloonSpill='s8', layoutBalloonWide='s8', layoutBalloonCentre='s8', layoutConfine='s8')
 RANK = {None: 0, 's4': 1, 's5': 2, 's8': 3}
 # Left out of --knobs all: no effect on dev (balloonFloor already drops those balloons). Name it to sweep it.
-NOT_IN_ALL = {'roleBalloonScore', 'layoutPageScale'}
+NOT_IN_ALL = {'roleBalloonScore'}
 MAX_STEPS = 3  # line search: up to 3 steps out from the current value in the winning direction
 
 lock = threading.Lock()

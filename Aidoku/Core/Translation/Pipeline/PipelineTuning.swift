@@ -58,8 +58,6 @@ struct PipelineTuning: Equatable, Sendable {
     var layoutWholeWordRatio: CGFloat = 0.68
     /// S9: a tall paragraph in a balloon keeps its lines within this many source widths.
     var layoutTallWidth: CGFloat = 1.7
-    /// S9 cohorts: 1 = every family takes the page's smallest family step, 0 = each family keeps its own.
-    var layoutPageScale = 0.0
     /// S9 cohorts: share of a family's members that must reach the family step; the tightest rest keep their own fit.
     /// 1 = the whole family takes the step its tightest member fits (one size per family).
     var layoutFamilyShare = 1.0
@@ -128,7 +126,6 @@ struct PipelineTuning: Equatable, Sendable {
             "layoutBalloonCap": Double(layoutBalloonCap),
             "layoutWholeWordRatio": Double(layoutWholeWordRatio),
             "layoutTallWidth": Double(layoutTallWidth),
-            "layoutPageScale": layoutPageScale,
             "layoutFamilyShare": layoutFamilyShare,
             "layoutSpanWhole": Double(layoutSpanWhole),
             "layoutOneLine": Double(layoutOneLine),
@@ -176,7 +173,6 @@ struct PipelineTuning: Equatable, Sendable {
         case "layoutBalloonCap": layoutBalloonCap = CGFloat(value)
         case "layoutWholeWordRatio": layoutWholeWordRatio = CGFloat(value)
         case "layoutTallWidth": layoutTallWidth = CGFloat(value)
-        case "layoutPageScale": layoutPageScale = value
         case "layoutFamilyShare": layoutFamilyShare = value
         case "layoutSpanWhole": layoutSpanWhole = CGFloat(value)
         case "layoutOneLine": layoutOneLine = CGFloat(value)
