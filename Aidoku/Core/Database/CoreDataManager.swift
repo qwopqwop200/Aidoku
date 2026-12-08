@@ -313,6 +313,7 @@ extension CoreDataManager {
         if let lastHistoryPurge, now.timeIntervalSince(lastHistoryPurge) < Self.historyPurgeInterval {
             return
         }
+
         let context = container.newBackgroundContext()
         context.performAndWait {
             do {

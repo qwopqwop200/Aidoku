@@ -63,7 +63,7 @@ struct HomeGridView: View {
             ForEach(entries.indices, id: \.self) { index in
                 mangaGridItem(entry: entries[index])
                     .onAppear {
-                        if index >= max(0, entries.count - 12) { requestMore() }
+                        if index >= max(0, entries.count - 12) { Self.requestMore($loadingMore, loadMore) }
                     }
             }
             loadMoreView
@@ -157,11 +157,12 @@ struct HomeGridView: View {
         }
     }
 
-    private func requestMore() {
-        guard !loadingMore, let loadMore else { return }
-        loadingMore = true
+    // Shared with HomeListView: one next-page request at a time.
+    static func requestMore(_ loadingMore: Binding<Bool>, _ loadMore: (() async -> Void)?) {
+        guard !loadingMore.wrappedValue, let loadMore else { return }
+        loadingMore.wrappedValue = true
         Task {
-            defer { loadingMore = false }
+            defer { loadingMore.wrappedValue = false }
             await loadMore()
         }
     }

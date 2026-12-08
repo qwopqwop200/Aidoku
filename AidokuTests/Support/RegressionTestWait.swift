@@ -9,3 +9,9 @@ import Foundation
         }
     }
 }
+
+/// Canned-response URL protocols override `canInit` and `startLoading` only.
+class StubURLProtocol: URLProtocol {
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+}

@@ -7,6 +7,7 @@ enum ReaderTranslationWidePageLayout: String, Sendable {
 /// The same pixel crop as ReaderPageView.splitImage (Core Graphics expands fractional edges).
 enum ReaderTranslationSplitGeometry {
     static let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+    static let left = CGRect(x: 0, y: 0, width: 0.5, height: 1), right = CGRect(x: 0.5, y: 0, width: 0.5, height: 1)
 
     static func image(_ image: UIImage, crop: CGRect) -> UIImage? {
         if crop == unit { return image }

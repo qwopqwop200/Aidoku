@@ -91,101 +91,69 @@ struct PipelineTuning: Equatable, Sendable {
     nonisolated(unsafe) static var current = PipelineTuning()
 
     /// Field names as `retune.py` and AIDOKU_PIPELINE_TUNING spell them.
-    static let keys = PipelineTuning().values.keys.sorted()
+    static let keys: [String] = fields.keys.sorted()
 
     /// Every field by name (for logs and run summaries).
-    var values: [String: Double] {
-        [
-            "layoutTextFloor": Double(layoutTextFloor),
-            "layoutSFXFloor": Double(layoutSFXFloor),
-            "layoutFrameFloor": Double(layoutFrameFloor),
-            "balloonFloor": Double(balloonFloor),
-            "detectionThreshold": detectionThreshold,
-            "detectionBoxThreshold": detectionBoxThreshold,
-            "detectionUnclipRatio": detectionUnclipRatio,
-            "detectionMaximumSide": Double(detectionMaximumSide),
-            "assemblyMinimumOverlap": Double(assemblyMinimumOverlap),
-            "assemblyMaximumGap": Double(assemblyMaximumGap),
-            "recognitionMinimumConfidence": recognitionMinimumConfidence,
-            "recognitionLinePadDivisor": Double(recognitionLinePadDivisor),
-            "lineKeepScale": lineKeepScale,
-            "fragmentConfidence": Double(fragmentConfidence),
-            "roleSFXScore": Double(roleSFXScore),
-            "roleBalloonScore": Double(roleBalloonScore),
-            "roleRescueBalloon": Double(roleRescueBalloon),
-            "roleRescueSFX": Double(roleRescueSFX),
-            "interiorHorizontalReach": Double(interiorHorizontalReach),
-            "interiorVerticalReach": Double(interiorVerticalReach),
-            "interiorFrameScore": Double(interiorFrameScore),
-            "maskThreshold": Double(maskThreshold),
-            "maskDilation": Double(maskDilation),
-            "lineEndExtension": lineEndExtension,
-            "lineEndMargin": lineEndMargin,
-            "fontLevel": fontLevel,
-            "layoutBalloonInset": Double(layoutBalloonInset),
-            "layoutBalloonCap": Double(layoutBalloonCap),
-            "layoutWholeWordRatio": Double(layoutWholeWordRatio),
-            "layoutTallWidth": Double(layoutTallWidth),
-            "layoutFamilyShare": layoutFamilyShare,
-            "layoutSpanWhole": Double(layoutSpanWhole),
-            "layoutOneLine": Double(layoutOneLine),
-            "paintContrast": Double(paintContrast),
-            "paintOutlineKeep": Double(paintOutlineKeep),
-            "layoutFrameGap": Double(layoutFrameGap),
-            "layoutGrow": layoutGrow ? 1 : 0,
-            "layoutBalloonSpill": Double(layoutBalloonSpill),
-            "layoutBalloonWide": layoutBalloonWide ? 1 : 0,
-            "layoutBalloonCentre": layoutBalloonCentre ? 1 : 0,
-            "layoutConfine": layoutConfine ? 1 : 0,
-        ]
-    }
+    var values: [String: Double] { Self.fields.mapValues { $0.get(self) } }
 
     /// Sets the field `key` to `value`; false for an unknown key.
     mutating func set(_ key: String, _ value: Double) -> Bool {
-        switch key {
-        case "layoutTextFloor": layoutTextFloor = Float(value)
-        case "layoutSFXFloor": layoutSFXFloor = Float(value)
-        case "layoutFrameFloor": layoutFrameFloor = Float(value)
-        case "balloonFloor": balloonFloor = Float(value)
-        case "detectionThreshold": detectionThreshold = value
-        case "detectionBoxThreshold": detectionBoxThreshold = value
-        case "detectionUnclipRatio": detectionUnclipRatio = value
-        case "detectionMaximumSide": detectionMaximumSide = Int(value.rounded())
-        case "assemblyMinimumOverlap": assemblyMinimumOverlap = CGFloat(value)
-        case "assemblyMaximumGap": assemblyMaximumGap = CGFloat(value)
-        case "recognitionMinimumConfidence": recognitionMinimumConfidence = value
-        case "recognitionLinePadDivisor": recognitionLinePadDivisor = CGFloat(value)
-        case "lineKeepScale": lineKeepScale = value
-        case "fragmentConfidence": fragmentConfidence = Float(value)
-        case "roleSFXScore": roleSFXScore = Float(value)
-        case "roleBalloonScore": roleBalloonScore = Float(value)
-        case "roleRescueBalloon": roleRescueBalloon = CGFloat(value)
-        case "roleRescueSFX": roleRescueSFX = CGFloat(value)
-        case "interiorHorizontalReach": interiorHorizontalReach = CGFloat(value)
-        case "interiorVerticalReach": interiorVerticalReach = CGFloat(value)
-        case "interiorFrameScore": interiorFrameScore = Float(value)
-        case "maskThreshold": maskThreshold = Float(value)
-        case "maskDilation": maskDilation = Int(value.rounded())
-        case "lineEndExtension": lineEndExtension = value
-        case "lineEndMargin": lineEndMargin = value
-        case "fontLevel": fontLevel = value
-        case "layoutBalloonInset": layoutBalloonInset = CGFloat(value)
-        case "layoutBalloonCap": layoutBalloonCap = CGFloat(value)
-        case "layoutWholeWordRatio": layoutWholeWordRatio = CGFloat(value)
-        case "layoutTallWidth": layoutTallWidth = CGFloat(value)
-        case "layoutFamilyShare": layoutFamilyShare = value
-        case "layoutSpanWhole": layoutSpanWhole = CGFloat(value)
-        case "layoutOneLine": layoutOneLine = CGFloat(value)
-        case "paintContrast": paintContrast = CGFloat(value)
-        case "paintOutlineKeep": paintOutlineKeep = CGFloat(value)
-        case "layoutFrameGap": layoutFrameGap = CGFloat(value)
-        case "layoutGrow": layoutGrow = value >= 0.5
-        case "layoutBalloonSpill": layoutBalloonSpill = CGFloat(value)
-        case "layoutBalloonWide": layoutBalloonWide = value >= 0.5
-        case "layoutBalloonCentre": layoutBalloonCentre = value >= 0.5
-        case "layoutConfine": layoutConfine = value >= 0.5
-        default: return false
-        }
+        guard let field = Self.fields[key] else { return false }
+        field.set(&self, value)
         return true
     }
+
+    private typealias Field = (get: @Sendable (PipelineTuning) -> Double, set: @Sendable (inout PipelineTuning, Double) -> Void)
+    private static func field<T: BinaryFloatingPoint & Sendable>(_ path: WritableKeyPath<PipelineTuning, T> & Sendable) -> Field {
+        ({ Double($0[keyPath: path]) }, { $0[keyPath: path] = T($1) })
+    }
+    private static func field(_ path: WritableKeyPath<PipelineTuning, Int> & Sendable) -> Field {
+        ({ Double($0[keyPath: path]) }, { $0[keyPath: path] = Int($1.rounded()) })
+    }
+    private static func field(_ path: WritableKeyPath<PipelineTuning, Bool> & Sendable) -> Field {
+        ({ $0[keyPath: path] ? 1 : 0 }, { $0[keyPath: path] = $1 >= 0.5 })
+    }
+    private static let fields: [String: Field] = [
+        "layoutTextFloor": field(\.layoutTextFloor),
+        "layoutSFXFloor": field(\.layoutSFXFloor),
+        "layoutFrameFloor": field(\.layoutFrameFloor),
+        "balloonFloor": field(\.balloonFloor),
+        "detectionThreshold": field(\.detectionThreshold),
+        "detectionBoxThreshold": field(\.detectionBoxThreshold),
+        "detectionUnclipRatio": field(\.detectionUnclipRatio),
+        "detectionMaximumSide": field(\.detectionMaximumSide),
+        "assemblyMinimumOverlap": field(\.assemblyMinimumOverlap),
+        "assemblyMaximumGap": field(\.assemblyMaximumGap),
+        "recognitionMinimumConfidence": field(\.recognitionMinimumConfidence),
+        "recognitionLinePadDivisor": field(\.recognitionLinePadDivisor),
+        "lineKeepScale": field(\.lineKeepScale),
+        "fragmentConfidence": field(\.fragmentConfidence),
+        "roleSFXScore": field(\.roleSFXScore),
+        "roleBalloonScore": field(\.roleBalloonScore),
+        "roleRescueBalloon": field(\.roleRescueBalloon),
+        "roleRescueSFX": field(\.roleRescueSFX),
+        "interiorHorizontalReach": field(\.interiorHorizontalReach),
+        "interiorVerticalReach": field(\.interiorVerticalReach),
+        "interiorFrameScore": field(\.interiorFrameScore),
+        "maskThreshold": field(\.maskThreshold),
+        "maskDilation": field(\.maskDilation),
+        "lineEndExtension": field(\.lineEndExtension),
+        "lineEndMargin": field(\.lineEndMargin),
+        "fontLevel": field(\.fontLevel),
+        "layoutBalloonInset": field(\.layoutBalloonInset),
+        "layoutBalloonCap": field(\.layoutBalloonCap),
+        "layoutWholeWordRatio": field(\.layoutWholeWordRatio),
+        "layoutTallWidth": field(\.layoutTallWidth),
+        "layoutFamilyShare": field(\.layoutFamilyShare),
+        "layoutSpanWhole": field(\.layoutSpanWhole),
+        "layoutOneLine": field(\.layoutOneLine),
+        "paintContrast": field(\.paintContrast),
+        "paintOutlineKeep": field(\.paintOutlineKeep),
+        "layoutFrameGap": field(\.layoutFrameGap),
+        "layoutGrow": field(\.layoutGrow),
+        "layoutBalloonSpill": field(\.layoutBalloonSpill),
+        "layoutBalloonWide": field(\.layoutBalloonWide),
+        "layoutBalloonCentre": field(\.layoutBalloonCentre),
+        "layoutConfine": field(\.layoutConfine),
+    ]
 }

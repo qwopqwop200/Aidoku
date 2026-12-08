@@ -41,7 +41,6 @@ struct KeychainTranslationCredentialStore: TranslationCredentialManaging, Sendab
         guard secret == secret.trimmingCharacters(in: .whitespacesAndNewlines), Self.isStorableSecret(secret) else {
             throw TranslationCredentialStoreError.invalidSecret
         }
-
         let secretData = Data(secret.utf8)
         let query = baseQuery(for: account)
         let attributes: [String: Any] = [
@@ -50,19 +49,14 @@ struct KeychainTranslationCredentialStore: TranslationCredentialManaging, Sendab
         ]
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if updateStatus == errSecSuccess { return }
-        guard updateStatus == errSecItemNotFound else {
-            throw TranslationCredentialStoreError.keychainStatus(updateStatus)
-        }
-
+        guard updateStatus == errSecItemNotFound else { throw TranslationCredentialStoreError.keychainStatus(updateStatus) }
         var addition = query
         attributes.forEach { addition[$0.key] = $0.value }
         let addStatus = SecItemAdd(addition as CFDictionary, nil)
         if addStatus == errSecSuccess { return }
         if addStatus == errSecDuplicateItem {
             let retryStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-            guard retryStatus == errSecSuccess else {
-                throw TranslationCredentialStoreError.keychainStatus(retryStatus)
-            }
+            guard retryStatus == errSecSuccess else { throw TranslationCredentialStoreError.keychainStatus(retryStatus) }
             return
         }
         throw TranslationCredentialStoreError.keychainStatus(addStatus)
@@ -73,7 +67,6 @@ struct KeychainTranslationCredentialStore: TranslationCredentialManaging, Sendab
         var query = baseQuery(for: account)
         query[kSecReturnData as String] = kCFBooleanTrue
         query[kSecMatchLimit as String] = kSecMatchLimitOne
-
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { throw TranslationCredentialStoreError.notFound }

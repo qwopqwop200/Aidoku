@@ -64,14 +64,10 @@ enum PipelineParagraphGrouping {
         let pitchRatio: CGFloat?
 
         static let shared: Model? = {
-            var urls = [Bundle.main.url(forResource: "PipelineGrouping", withExtension: "json")].compactMap { $0 }
-            if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
-                urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/PipelineGrouping.json"))
-            }
             let names = ["gap_med", "head", "rftext_same", "balloon_same", "A_end", "min_cjk", "max_wn"]
-            return urls.lazy.compactMap { try? Data(contentsOf: $0) }
-                .compactMap { try? JSONDecoder().decode(Model.self, from: $0) }
-                .first { $0.features == names && [$0.mean, $0.scale, $0.weights].allSatisfy { $0.count == names.count } }
+            return PipelineResource.decoded("PipelineGrouping") {
+                $0.features == names && [$0.mean, $0.scale, $0.weights].allSatisfy { $0.count == names.count }
+            }
         }()
     }
 
@@ -439,10 +435,7 @@ enum PipelineParagraphGrouping {
         var parents = Array(legacy.indices)
         func root(_ i: Int) -> Int {
             var node = i
-            while parents[node] != node {
-                parents[node] = parents[parents[node]]
-                node = parents[node]
-            }
+            while parents[node] != node { parents[node] = parents[parents[node]]; node = parents[node] }
             return node
         }
         for i in parents.indices {

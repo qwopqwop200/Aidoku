@@ -3,8 +3,7 @@ import Foundation
 
 @available(iOS 18.0, *)
 struct NativeCoreMLDetectionMap: Equatable, Sendable {
-    let width: Int
-    let height: Int
+    let width, height: Int
     let values: [Float]
 }
 
@@ -14,9 +13,7 @@ struct NativeCoreMLDBPostprocessConfiguration: Equatable, Sendable {
     static let manga = NativeCoreMLDBPostprocessConfiguration(
         threshold: 0.85, boxThreshold: 0.25, unclipRatio: 1.4, maximumCandidates: 3_000
     )
-    let threshold: Double
-    let boxThreshold: Double
-    let unclipRatio: Double
+    let threshold, boxThreshold, unclipRatio: Double
     let maximumCandidates: Int
 }
 
@@ -44,9 +41,7 @@ enum NativeCoreMLDBPostprocessor {
     }
 
     private struct ForegroundSpan {
-        let y: Int
-        let left: Int
-        let right: Int
+        let y, left, right: Int
 
         var pixelCount: Int { right - left + 1 }
     }
@@ -158,13 +153,8 @@ enum NativeCoreMLDBPostprocessor {
     }
 
     private static func consumeForegroundSpan(
-        startingAtX startX: Int,
-        y: Int,
-        width: Int,
-        state: inout [UInt8],
-        rowMinimumX: inout [Int],
-        rowMaximumX: inout [Int],
-        touchedRows: inout [Int]
+        startingAtX startX: Int, y: Int, width: Int, state: inout [UInt8],
+        rowMinimumX: inout [Int], rowMaximumX: inout [Int], touchedRows: inout [Int]
     ) -> ForegroundSpan {
         let rowOffset = y * width
         var left = startX
@@ -192,9 +182,7 @@ enum NativeCoreMLDBPostprocessor {
 
     private struct MinimumRectangle {
         let center: CGPoint
-        let width: Double
-        let height: Double
-        let angle: Double
+        let width, height, angle: Double
         let orderedBox: [CGPoint]
 
         var minimumSide: Double { min(width, height) }
@@ -221,15 +209,11 @@ enum NativeCoreMLDBPostprocessor {
             let edgeY = Double(next.y - hull[index].y)
             guard edgeX != 0 || edgeY != 0 else { continue }
             let angle = atan2(edgeY, edgeX)
-            let cosine = cos(angle)
-            let sine = sin(angle)
-            var minimumX = Double.infinity
-            var maximumX = -Double.infinity
-            var minimumY = Double.infinity
-            var maximumY = -Double.infinity
+            let cosine = cos(angle), sine = sin(angle)
+            var minimumX = Double.infinity, maximumX = -Double.infinity
+            var minimumY = Double.infinity, maximumY = -Double.infinity
             for point in hull {
-                let x = Double(point.x)
-                let y = Double(point.y)
+                let x = Double(point.x), y = Double(point.y)
                 let rotatedX = x * cosine + y * sine
                 let rotatedY = -x * sine + y * cosine
                 minimumX = min(minimumX, rotatedX)
@@ -255,10 +239,8 @@ enum NativeCoreMLDBPostprocessor {
     }
 
     private static func makeRectangle(center: CGPoint, width: Double, height: Double, angle: Double) -> MinimumRectangle {
-        let cosine = cos(angle)
-        let sine = sin(angle)
-        let halfWidth = width * 0.5
-        let halfHeight = height * 0.5
+        let cosine = cos(angle), sine = sin(angle)
+        let halfWidth = width * 0.5, halfHeight = height * 0.5
         let localCorners = [(-halfWidth, -halfHeight), (halfWidth, -halfHeight), (halfWidth, halfHeight), (-halfWidth, halfHeight)]
         let corners = localCorners.map { localX, localY in
             CGPoint(
@@ -324,8 +306,7 @@ enum NativeCoreMLDBPostprocessor {
         let maximumY = max(0, min(map.height - 1, Int(ceil(polygon.map(\.y).max() ?? 0))))
         // Fast score: vertices truncated to integers; one inclusive span per row.
         let rasterPolygon = polygon.map { CGPoint(x: Int($0.x), y: Int($0.y)) }
-        var sum = 0.0
-        var count = 0
+        var sum = 0.0, count = 0
         for y in minimumY...maximumY {
             if (y - minimumY) & 31 == 0 { try cancellationCheck() }
             guard let span = inclusiveHorizontalSpan(
@@ -346,16 +327,12 @@ enum NativeCoreMLDBPostprocessor {
         y: Int, polygon: [CGPoint], minimumX: Int, maximumX: Int
     ) -> ClosedRange<Int>? {
         let scanY = Double(y)
-        var left = Double.infinity
-        var right = -Double.infinity
+        var left = Double.infinity, right = -Double.infinity
         for index in polygon.indices {
             let first = polygon[index]
             let second = polygon[(index + 1) % polygon.count]
-            let firstY = Double(first.y)
-            let secondY = Double(second.y)
-            let lowerY = min(firstY, secondY)
-            let upperY = max(firstY, secondY)
-            guard scanY >= lowerY, scanY <= upperY else { continue }
+            let firstY = Double(first.y), secondY = Double(second.y)
+            guard scanY >= min(firstY, secondY), scanY <= max(firstY, secondY) else { continue }
             if firstY == secondY {
                 left = min(left, Double(first.x), Double(second.x))
                 right = max(right, Double(first.x), Double(second.x))

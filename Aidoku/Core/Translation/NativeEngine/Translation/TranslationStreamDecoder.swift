@@ -21,9 +21,7 @@ struct ChatCompletionStreamDecoder {
             searchStart = lineStart
         }
         searchedBytes = pending.distance(from: lineStart, to: pending.endIndex)
-        if lineStart != pending.startIndex {
-            pending.removeSubrange(pending.startIndex..<lineStart)
-        }
+        if lineStart != pending.startIndex { pending.removeSubrange(pending.startIndex..<lineStart) }
     }
 
     /// Decodes a final unterminated line.

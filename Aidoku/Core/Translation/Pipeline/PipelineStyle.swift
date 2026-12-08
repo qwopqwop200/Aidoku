@@ -328,9 +328,7 @@ enum PipelineStyleEstimator {
                 }
             }
         }
-        result.ringBackground = ringCount == 0 ? [255, 255, 255] : (0..<3).map {
-            histogramMedian(Array(ringHistogram[(256 * $0)..<(256 * $0 + 256)]), count: ringCount)
-        }
+        result.ringBackground = ringCount == 0 ? [255, 255, 255] : channelMedians(ringHistogram, count: ringCount)
         floodExterior(&crop.crop)
         // No exterior: every exterior distance would be Int32.max (a 2^31-entry histogram).
         guard crop.crop.exteriorOwn.contains(true) else { return nil }
@@ -556,7 +554,7 @@ enum PipelineStyleEstimator {
     // MARK: clustering
 
     private static func kMeans(_ crop: Crop, k: Int, include: [Bool]) -> [[Float]] {
-        let total = include.withUnsafeBufferPointer { UnsafeRawBufferPointer($0).reduce(0) { $0 &+ Int($1) } }
+        let total = Self.count(include)
         let step = max(1, total / maximumSamples)
         // Samples as flat RGB triples: every step-th included pixel (seen % step == 0).
         let samples = [Float](unsafeUninitializedCapacity: 3 * ((total + step - 1) / step)) { out, initialized in
@@ -586,7 +584,11 @@ enum PipelineStyleEstimator {
             let lum = (0..<count).map { 0.299 * x[3 * $0] + 0.587 * x[3 * $0 + 1] + 0.114 * x[3 * $0 + 2] }
             // element at this rank of a stable sort by luminance, via selection
             let rank = Int(0.05 * Double(count - 1))
-            let value = select(lum, rank)
+            var selected = lum
+            let value = selected.withUnsafeMutableBufferPointer { buffer in
+                PipelineRemovalMask.select(buffer.baseAddress!, count: buffer.count, rank)
+                return buffer[rank]
+            }
             var skip = rank - lum.reduce(0) { $0 + ($1 < value ? 1 : 0) }
             var first = 0
             for (i, l) in lum.enumerated() where l == value {
@@ -650,15 +652,6 @@ enum PipelineStyleEstimator {
                 for i in (upper + 1)..<buffer.count where p[i] < high { high = p[i] }
             }
             return low + Float(position - Double(lower)) * (high - low)
-        }
-    }
-
-    /// k-th smallest value (0-based).
-    static func select(_ values: [Float], _ k: Int) -> Float {
-        var a = values
-        return a.withUnsafeMutableBufferPointer { buffer in
-            PipelineRemovalMask.select(buffer.baseAddress!, count: buffer.count, k)
-            return buffer[k]
         }
     }
 
@@ -831,7 +824,7 @@ enum PipelineStyleEstimator {
         c.exterior = Double(exterior) / Double(count)
         let useCore = coreCount >= 4
         let source = useCore ? core : all, total = useCore ? coreCount : count
-        c.core = (0..<3).map { ch in histogramMedian(Array(source[(256 * ch)..<(256 * ch + 256)]), count: total) }
+        c.core = channelMedians(source, count: total)
         c.coreCount = total
         c.strokeWidth = 2 * Double(count) / Double(max(1, perimeter)) / s
         if useHistogram {
@@ -945,11 +938,7 @@ enum PipelineStyleEstimator {
                 (1...bins).map { b -> PipelineStyleFeatures.Ring? in
                     let pixels = flat[start[b]..<start[b + 1]]
                     guard pixels.count >= 4 else { return nil }
-                    var histograms = [Int](repeating: 0, count: 768)
-                    for i in pixels { histograms[Int(rgb[i * 3])] += 1; histograms[256 + Int(rgb[i * 3 + 1])] += 1; histograms[512 + Int(rgb[i * 3 + 2])] += 1 }
-                    let median = (0..<3).map {
-                        histogramMedian(Array(histograms[(256 * $0)..<(256 * $0 + 256)]), count: pixels.count)
-                    }
+                    let median = channelMedian(rgb, indices: pixels)
                     var histogram = [Int](repeating: 0, count: 1531)
                     for i in pixels {
                         var total: Double = 0
@@ -1042,13 +1031,19 @@ enum PipelineStyleEstimator {
             let c = v / 255
             return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
         }
-        let r = linear(c[0]), g = linear(c[1]), b = linear(c[2])
+        let l = lab(linear: linear(c[0]), linear(c[1]), linear(c[2]))
+        return [l.0, l.1, l.2]
+    }
+
+    /// `lab` of linearised channels.
+    @inline(__always)
+    static func lab(linear r: Double, _ g: Double, _ b: Double) -> (Double, Double, Double) {
         let x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047
         let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
         let z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883
         func f(_ t: Double) -> Double { t > 0.008856 ? pow(t, 1.0 / 3) : 7.787 * t + 16.0 / 116 }
         let fx = f(x), fy = f(y), fz = f(z)
-        return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)]
+        return (116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
     }
 
     /// CIE76 colour difference of two sRGB colours.
@@ -1083,14 +1078,8 @@ enum PipelineStyleEstimator {
                 let colour = Int32(r << 16 | g << 8 | b)
                 let slot = (r &* 7 ^ g &* 61 ^ b &* 509 ^ (r ^ g) << 4) & (cacheSize - 1)
                 if cacheKey[slot] == colour { return unpack(cacheValue[slot]) }
-                // `lab` inline, the channel linearisation from a table (same arithmetic).
-                let lr = linearTable[r], lg = linearTable[g], lb = linearTable[b]
-                let x = (0.4124 * lr + 0.3576 * lg + 0.1805 * lb) / 0.95047
-                let y = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
-                let z = (0.0193 * lr + 0.1192 * lg + 0.9505 * lb) / 1.08883
-                func f(_ t: Double) -> Double { t > 0.008856 ? pow(t, 1.0 / 3) : 7.787 * t + 16.0 / 116 }
-                let fx = f(x), fy = f(y), fz = f(z)
-                let l0 = 116 * fy - 16, l1 = 500 * (fx - fy), l2 = 200 * (fy - fz)
+                // `lab`, the channel linearisation from a table (same arithmetic).
+                let (l0, l1, l2) = lab(linear: linearTable[r], linearTable[g], linearTable[b])
                 let k = (Int((l0 / peakBin).rounded(.down)), Int((l1 / peakBin).rounded(.down)), Int((l2 / peakBin).rounded(.down)))
                 cacheKey[slot] = colour; cacheValue[slot] = pack(k)
                 return k
@@ -1157,14 +1146,22 @@ enum PipelineStyleEstimator {
     }
 
     static func channelMedian(_ rgb: [UInt8], indices: [Int]) -> [Double] {
+        rgb.withUnsafeBufferPointer { channelMedian($0, indices: indices) }
+    }
+
+    /// Per-channel median of the `indices` pixels of an RGB plane; white without any.
+    static func channelMedian(_ rgb: UnsafeBufferPointer<UInt8>, indices: some Collection<Int>) -> [Double] {
         guard !indices.isEmpty else { return [255, 255, 255] }
         var histograms = [Int](repeating: 0, count: 768)
         histograms.withUnsafeMutableBufferPointer { h in
-            rgb.withUnsafeBufferPointer { rgb in
-                for i in indices { h[Int(rgb[i * 3])] += 1; h[256 + Int(rgb[i * 3 + 1])] += 1; h[512 + Int(rgb[i * 3 + 2])] += 1 }
-            }
+            for i in indices { h[Int(rgb[i * 3])] += 1; h[256 + Int(rgb[i * 3 + 1])] += 1; h[512 + Int(rgb[i * 3 + 2])] += 1 }
         }
-        return (0..<3).map { histogramMedian(Array(histograms[(256 * $0)..<(256 * $0 + 256)]), count: indices.count) }
+        return channelMedians(histograms, count: indices.count)
+    }
+
+    /// Medians of the three 256-bin channel histograms laid end to end.
+    static func channelMedians(_ histograms: [Int], count: Int) -> [Double] {
+        (0..<3).map { histogramMedian(Array(histograms[(256 * $0)..<(256 * $0 + 256)]), count: count) }
     }
 
     /// numpy-style median (mean of the two middle values) of a value histogram.
@@ -1232,10 +1229,7 @@ extension PipelineStyleEstimator {
 
     /// numpy-style per-channel median of a few colours.
     static func median(_ colours: [[Double]]) -> [Double] {
-        (0..<3).map { ch in
-            let values = colours.map { $0[ch] }.sorted(), middle = values.count / 2
-            return values.count % 2 == 1 ? values[middle] : (values[middle - 1] + values[middle]) / 2
-        }
+        (0..<3).map { ch in PipelineRemovalMask.median(colours.map { $0[ch] }) }
     }
 
     /// The per-block part of `candidateFeatures`, shared by every candidate.
@@ -1251,13 +1245,7 @@ extension PipelineStyleEstimator {
             pool = bigIDs.isEmpty ? ids : bigIDs
             maxDistance = pool.map { cl[$0].exteriorDistance }.max() ?? 0
             let plain = ids.filter { $0 < PipelineStyleEstimator.plainCandidates }
-            var bgj: Int?
-            if let first = plain.first {
-                var best = first
-                for i in plain where cl[i].inRing > cl[best].inRing { best = i }
-                bgj = best
-            }
-            background = bgj
+            background = plain.first.map { first in plain.reduce(first) { cl[$1].inRing > cl[$0].inRing ? $1 : $0 } }
             luminances = cl.map { PipelineStyleEstimator.luminance($0.core) }
         }
     }
@@ -1495,11 +1483,7 @@ struct PipelineOutlineWidthModel: Decodable, Sendable {
     }
 
     static let shared: PipelineOutlineWidthModel? = {
-        var urls = [Bundle.main.url(forResource: "PipelineOutlineWidth", withExtension: "json")].compactMap { $0 }
-        if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
-            urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/PipelineOutlineWidth.json"))
-        }
-        return urls.lazy.compactMap { try? Data(contentsOf: $0) }
+        PipelineStyleParameters.resourceURLs("PipelineOutlineWidth", "json").lazy.compactMap { try? Data(contentsOf: $0) }
             .compactMap { try? JSONDecoder().decode(PipelineOutlineWidthModel.self, from: $0) }.first
     }()
 }
@@ -1514,11 +1498,7 @@ struct PipelineFillPeakRanker: Decodable, Sendable {
     func score(_ x: [Double]) -> Double { PipelineOutlineWidthModel.sum(trees, x) }
 
     static let shared: PipelineFillPeakRanker? = {
-        var urls = [Bundle.main.url(forResource: "PipelineFillPeaks", withExtension: "json")].compactMap { $0 }
-        if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
-            urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/PipelineFillPeaks.json"))
-        }
-        return urls.lazy.compactMap { try? Data(contentsOf: $0) }
+        PipelineStyleParameters.resourceURLs("PipelineFillPeaks", "json").lazy.compactMap { try? Data(contentsOf: $0) }
             .compactMap { try? JSONDecoder().decode(PipelineFillPeakRanker.self, from: $0) }
             .first { $0.features == featureCount }
     }()
@@ -1608,12 +1588,7 @@ enum PipelineStyleConsistency {
                 if total < bestStroke { bestStroke = total; strokeMedoid = i }
             }
             let outline = 2 * outlined.count >= group.count
-            let ratios = outlined.map { Double(styles[$0].strokeWidth) / max(1, Double(styles[$0].fontPixels)) }.sorted()
-            var ratio = 0.0
-            if !ratios.isEmpty {
-                let mid = ratios.count / 2
-                ratio = ratios.count % 2 == 1 ? ratios[mid] : (ratios[mid - 1] + ratios[mid]) / 2
-            }
+            let ratio = PipelineRemovalMask.median(outlined.map { Double(styles[$0].strokeWidth) / max(1, Double(styles[$0].fontPixels)) })
             for index in group {
                 result[index].textColor = styles[medoid].textColor
                 if outline, let strokeMedoid {
@@ -1644,7 +1619,7 @@ extension PipelineStyleEstimator {
         guard font.isFinite, font > 0,
               let (crop, s) = makeCrop(image, block: block, font: font, raster: raster, limit: boldMaximumPixels) else { return nil }
         let w = crop.width, h = crop.height, n = w * h
-        let lineCount = crop.lines.reduce(0) { $0 + ($1 ? 1 : 0) }
+        let lineCount = Self.count(crop.lines)
         guard lineCount >= 16 else { return nil }
         let grow = max(1, Int(0.1 * font * s))
         // ROI: within `grow` of the lines. Every line pixel lies in the lines' box, so the transform of that box

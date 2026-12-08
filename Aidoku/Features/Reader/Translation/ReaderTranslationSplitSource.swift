@@ -60,8 +60,7 @@ final class ReaderTranslationSplitSource: Sendable, Equatable {
     }
 
     static func makeSides(from image: UIImage, originalKey: String?) -> Sides? {
-        let leftCrop = CGRect(x: 0, y: 0, width: 0.5, height: 1)
-        let rightCrop = CGRect(x: 0.5, y: 0, width: 0.5, height: 1)
+        let (leftCrop, rightCrop) = (ReaderTranslationSplitGeometry.left, ReaderTranslationSplitGeometry.right)
         guard let left = ReaderTranslationSplitGeometry.image(image, crop: leftCrop),
               let right = ReaderTranslationSplitGeometry.image(image, crop: rightCrop) else { return nil }
         func half(_ image: UIImage, crop: CGRect) -> Half {

@@ -79,15 +79,18 @@ enum PipelineMemo {
         let count = shape.reduce(1, *)
         var out = [Float](repeating: 0, count: count)
         let source = array.dataPointer.assumingMemoryBound(to: Float.self)
-        for flat in 0..<count {
-            var rest = flat, offset = 0
-            for axis in stride(from: shape.count - 1, through: 0, by: -1) {
-                offset += (rest % shape[axis]) * strides[axis]
-                rest /= shape[axis]
-            }
-            out[flat] = source[offset]
-        }
+        for flat in 0..<count { out[flat] = source[offset(flat, shape: shape, strides: strides)] }
         return (shape, out)
+    }
+
+    /// Element offset of row-major index `flat` through `strides`.
+    private static func offset(_ flat: Int, shape: [Int], strides: [Int]) -> Int {
+        var rest = flat, offset = 0
+        for axis in stride(from: shape.count - 1, through: 0, by: -1) {
+            offset += (rest % shape[axis]) * strides[axis]
+            rest /= shape[axis]
+        }
+        return offset
     }
 
     /// `[rank, shape..., values...]` as bytes.
@@ -120,14 +123,7 @@ enum PipelineMemo {
             // Row-major fill through the array's own strides.
             let strides = array.strides.map(\.intValue)
             let pointer = array.dataPointer.assumingMemoryBound(to: Float.self)
-            for flat in 0..<values.count {
-                var rest = flat, offset = 0
-                for axis in stride(from: shape.count - 1, through: 0, by: -1) {
-                    offset += (rest % shape[axis]) * strides[axis]
-                    rest /= shape[axis]
-                }
-                pointer[offset] = values[flat]
-            }
+            for flat in 0..<values.count { pointer[offset(flat, shape: shape, strides: strides)] = values[flat] }
             arrays.append(array)
         }
         return arrays

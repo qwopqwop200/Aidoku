@@ -20,7 +20,6 @@ enum NativeTranslationBatchPlanner {
             .map { candidates[$0] }
         var batches: [NativeTranslationBatchPlan] = []
         var cursor = 0
-
         while cursor < admissible.count {
             var selection: [NativeTranslationBatchCandidate] = []
             var sourceBytes = 0
@@ -36,7 +35,6 @@ enum NativeTranslationBatchPlanner {
                 cursor += 1 // Progress guarantee if the hard limits ever change.
                 continue
             }
-
             batches.append(NativeTranslationBatchPlan(
                 request: RemoteTranslationRequest(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
                                                   segments: selection.map(\.segment)),

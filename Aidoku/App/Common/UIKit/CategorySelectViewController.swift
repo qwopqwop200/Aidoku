@@ -35,15 +35,15 @@ class CategorySelectViewController: UITableViewController {
 
         navigationItem.rightBarButtonItem?.isEnabled = false
         Task {
-            (categories, selectedCategories) = await CoreDataManager.shared.container.performBackgroundTask { [manga] context in
+            (categories, selectedCategories) = await CoreDataManager.shared.container.performBackgroundTask { context in
                 let categories = CoreDataManager.shared.getCategoryTitles(context: context)
                 let inLibrary = CoreDataManager.shared.hasLibraryManga(
-                    mangaId: manga.identifier,
+                    mangaId: self.manga.identifier,
                     context: context
                 )
                 let selectedCategories: [String] = if inLibrary {
                     CoreDataManager.shared.getCategories(
-                        mangaId: manga.identifier,
+                        mangaId: self.manga.identifier,
                         context: context
                     )
                     .compactMap { $0.title }
@@ -64,9 +64,9 @@ class CategorySelectViewController: UITableViewController {
     @objc func addCategory() {
         close()
         Task {
-            let inLibrary = await CoreDataManager.shared.container.performBackgroundTask { [manga] context in
+            let inLibrary = await CoreDataManager.shared.container.performBackgroundTask { context in
                 CoreDataManager.shared.hasLibraryManga(
-                    mangaId: manga.identifier,
+                    mangaId: self.manga.identifier,
                     context: context
                 )
             }

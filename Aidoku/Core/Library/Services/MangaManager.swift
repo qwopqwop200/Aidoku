@@ -737,29 +737,38 @@ extension MangaManager {
                         mangaId: mangaId,
                         context: context
                     )
-                    let notifiableCount: Int
-                    do {
-                        notifiableCount = try CoreDataManager.shared.createMangaUpdates(
-                            mangaId: mangaId,
-                            chapters: newChapters,
-                            language: mangaObject.langFilter,
-                            scanlators: mangaObject.scanlatorFilter ?? [],
-                            context: context
-                        )
-                        if !newChapters.isEmpty {
-                            libraryObject.lastChapter = chapters.compactMap { $0.dateUploaded }.max()
-                            libraryObject.lastUpdatedChapters = Date.now
+                    var notifiableCount = 0
+                    if !newChapters.isEmpty {
+                        // add manga updates
+                        do {
+                            notifiableCount = try CoreDataManager.shared.createMangaUpdates(
+                                mangaId: mangaId,
+                                chapters: newChapters,
+                                language: mangaObject.langFilter,
+                                scanlators: mangaObject.scanlatorFilter ?? [],
+                                context: context
+                            )
+                        } catch {
+                            context.rollback()
+                            LogManager.logger.error("Failed to store library refresh: \(error.localizedDescription)")
+                            return nil
                         }
-                        if updateMetadata || !newChapters.isEmpty {
-                            libraryObject.lastUpdated = Date.now
-                        }
-                        if context.hasChanges {
+                        libraryObject.lastChapter = chapters.compactMap { $0.dateUploaded }.max()
+                        libraryObject.lastUpdatedChapters = Date.now
+                    }
+
+                    if updateMetadata || !newChapters.isEmpty {
+                        libraryObject.lastUpdated = Date.now
+                    }
+
+                    if context.hasChanges {
+                        do {
                             try context.save()
+                        } catch {
+                            context.rollback()
+                            LogManager.logger.error("Failed to store library refresh: \(error.localizedDescription)")
+                            return nil
                         }
-                    } catch {
-                        context.rollback()
-                        LogManager.logger.error("Failed to store library refresh: \(error.localizedDescription)")
-                        return nil
                     }
 
                     guard notifiableCount > 0 else { return nil }
@@ -784,6 +793,7 @@ extension MangaManager {
         // These summaries describe committed rows, including a write that finished during cancellation.
         await NotificationManager.shared.notifyNewChapters(pendingNotifications)
         guard !Task.isCancelled else { return }
+
         if category == nil {
             AppSettings.library.lastUpdated.set(Date.now)
         }

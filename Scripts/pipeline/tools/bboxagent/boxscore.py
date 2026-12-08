@@ -8,15 +8,10 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lineasm'))
 from score import gt, inside  # noqa: E402  (also puts tools/ and colorfix/ on the path)
 from sim import FOLD  # noqa: E402
+from workspace import iou  # noqa: E402
 from scipy.optimize import linear_sum_assignment  # noqa: E402
 
 FOLDS = ['f2', 'f3', 'f4', 'dev', 'test']
-
-
-def iou(a, b):
-    ix = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
-    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - ix
-    return ix / u if u > 0 else 0
 
 
 def run_lines(prefix):

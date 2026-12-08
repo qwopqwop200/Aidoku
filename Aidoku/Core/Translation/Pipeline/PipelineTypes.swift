@@ -11,6 +11,19 @@ struct PipelinePage: Sendable {
     var height: Int { image.height }
 }
 
+/// A fitted resource file: the bundle copy, then $AIDOKU_PIPELINE_ROOT/Aidoku/Resources/Translation (the Mac host).
+enum PipelineResource {
+    /// The first candidate `NAME.json` that decodes and passes `accept`.
+    static func decoded<T: Decodable>(_ name: String, accept: (T) -> Bool = { _ in true }) -> T? {
+        var urls = [Bundle.main.url(forResource: name, withExtension: "json")].compactMap { $0 }
+        if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
+            urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/\(name).json"))
+        }
+        return urls.lazy.compactMap { try? Data(contentsOf: $0) }
+            .compactMap { try? JSONDecoder().decode(T.self, from: $0) }.first(where: accept)
+    }
+}
+
 /// Block/panel reading order for S4 (manga, comics, webtoon strips).
 enum PipelineReadingDirection: String, Sendable, Codable, CaseIterable {
     case rightToLeft, leftToRight, topToBottom

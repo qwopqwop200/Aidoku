@@ -191,32 +191,25 @@ struct PipelineHostSettings {
             return text
         }
 
+        func env<Value>(_ key: String, _ parse: (String, String) throws -> Value) throws -> Value? {
+            try environment[key].map { try parse($0, key) }
+        }
+
         // Environment (shell, then .env, already merged by the caller).
         if let value = environment["AIDOKU_IMAGE_JOBS"] { settings.jobs = try integer(value, "AIDOKU_IMAGE_JOBS", 1...64) }
         settings.baseURL = environment["AIDOKU_TRANSLATION_BASE_URL"] ?? settings.baseURL
         settings.model = environment["AIDOKU_TRANSLATION_MODEL"] ?? settings.model
-        if let value = environment["AIDOKU_TRANSLATION_PROTOCOL"] {
-            settings.apiProtocol = try choice(value, "AIDOKU_TRANSLATION_PROTOCOL")
-        }
-        if let value = environment["AIDOKU_TRANSLATION_REASONING"] {
-            settings.reasoningEffort = try choice(value, "AIDOKU_TRANSLATION_REASONING")
-        }
-        if let value = environment["AIDOKU_TRANSLATION_TIMEOUT"] {
-            settings.timeout = try seconds(value, "AIDOKU_TRANSLATION_TIMEOUT")
-        }
+        settings.apiProtocol = try env("AIDOKU_TRANSLATION_PROTOCOL", choice) ?? settings.apiProtocol
+        settings.reasoningEffort = try env("AIDOKU_TRANSLATION_REASONING", choice) ?? settings.reasoningEffort
+        settings.timeout = try env("AIDOKU_TRANSLATION_TIMEOUT", seconds) ?? settings.timeout
         settings.sourceLanguage = environment["AIDOKU_TRANSLATION_SOURCE"] ?? settings.sourceLanguage
         settings.targetLanguage = environment["AIDOKU_TRANSLATION_TARGET"] ?? settings.targetLanguage
         settings.keyEnv = environment["AIDOKU_TRANSLATION_KEY_ENV"] ?? settings.keyEnv
-        if let value = environment["AIDOKU_TRANSLATION_CREDENTIAL_GENERATION"] {
-            settings.credentialGeneration = try generation(value, "AIDOKU_TRANSLATION_CREDENTIAL_GENERATION")
-        }
+        settings.credentialGeneration = try env("AIDOKU_TRANSLATION_CREDENTIAL_GENERATION", generation) ?? settings.credentialGeneration
         settings.allowLocalHTTP = try boolean("AIDOKU_TRANSLATION_ALLOW_LOCAL_HTTP", fallback: settings.allowLocalHTTP)
-        if let value = environment["AIDOKU_TRANSLATION_CONCURRENCY"] {
-            settings.providerConcurrency = try integer(value, "AIDOKU_TRANSLATION_CONCURRENCY", 1...64)
-        }
-        if let value = environment["AIDOKU_READING_DIRECTION"] {
-            settings.readingDirection = try direction(value, "AIDOKU_READING_DIRECTION")
-        }
+        settings.providerConcurrency = try env("AIDOKU_TRANSLATION_CONCURRENCY") { try integer($0, $1, 1...64) }
+            ?? settings.providerConcurrency
+        settings.readingDirection = try env("AIDOKU_READING_DIRECTION", direction) ?? settings.readingDirection
 
         // CLI arguments.
         var index = 0

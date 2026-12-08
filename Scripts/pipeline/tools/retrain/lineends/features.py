@@ -7,9 +7,10 @@ Per page and line (front.recognized, or the lines of the non-background front.bl
   yg     GT glyph extent past the box end, in T (classifier target; matched, glyph mask, same orientation)
   gb, gl glyph pixels of the matched GT line per 0.1 T bin from -1 T to +3 T past the end, and in all (pxMiss)
 Pixels are read numerically only."""
-import json, os, pickle
+import json
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+from workspace import iou  # tools dir: on the path from train.py
 
 DELTAS = (40, 90)
 REACH = 1.5
@@ -171,27 +172,6 @@ def glyph_bins(lab, g, t, box, v, T, which, inst):
     ok = inrun & (b >= 0) & (b < 40)
     gb = np.zeros(40, np.float32); np.add.at(gb, b[ok], gcnt[ok])
     return gb, float(gcnt[inrun].sum())
-
-
-def iou(a, b):
-    ix = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
-    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - ix
-    return ix / u if u > 0 else 0
-
-
-def gt_lines(gt_path, cache):
-    """{page_id: [GT line boxes]}: canonical individual_premerge_bbox records, in file order."""
-    st = os.stat(gt_path); key = f'{gt_path}:{st.st_size}:{st.st_mtime_ns}'
-    if cache.exists():
-        c = pickle.load(open(cache, 'rb'))
-        if c['key'] == key: return c['G']
-    G = {}
-    for r in json.load(open(gt_path))['records']:
-        if r['scope'] == 'individual_premerge_bbox' and r.get('status') == 'canonical':
-            q = r['label']['polygon']; xs = [t['x'] for t in q]; ys = [t['y'] for t in q]
-            G.setdefault(r['page_id'], []).append((min(xs), min(ys), max(xs), max(ys)))
-    pickle.dump(dict(key=key, G=G), open(cache, 'wb'))
-    return G
 
 
 def _box(l):

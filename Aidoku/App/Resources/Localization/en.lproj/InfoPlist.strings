@@ -7,5 +7,4 @@
 */
 
 "CFBundleDisplayName" = "Aidoku";
-
 "NSLocalNetworkUsageDescription" = "Aidoku connects to manga servers and your custom translation server when their addresses are on your local network.";

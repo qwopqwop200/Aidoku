@@ -386,7 +386,7 @@ def analyze(img, bounds, lines, font):
     r = make_crop(img, bounds, lines, font)
     if r is None: return None
     crop, linesm, s, box = r
-    h, w = linesm.shape; n = h * w
+    h, w = linesm.shape
     lc = int(linesm.sum())
     if lc < 16: return None
     flat = crop.reshape(-1, 3)

@@ -86,23 +86,19 @@ enum AutomaticSourceLanguageDetector {
     private static func detectUncached(_ untrimmedText: String, sourceHint: String?) -> String? {
         let text = untrimmedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-
         let scalars = text.unicodeScalars
         let alphabeticCount = scalars.filter(\.properties.isAlphabetic).count
         guard alphabeticCount > 0 else { return nil }
-
         let hasKana = scalars.contains(where: isKana)
         let hasHangul = scalars.contains(where: isHangul)
         guard !(hasKana && hasHangul) else { return nil }
         if hasKana { return "ja" }
         if hasHangul { return nil }
-
         if scalars.contains(where: isHan) {
             let simplifiedCount = scalars.filter { simplifiedChineseMarkers.contains($0) }.count
             let traditionalCount = scalars.filter { traditionalChineseMarkers.contains($0) }.count
             if simplifiedCount > traditionalCount { return "zh" }
             if traditionalCount > simplifiedCount { return "zh-Hant" }
-
             // OCR has no per-line language tag, so a fixed source is the hint: only for
             // Han-only text, after the simplified/traditional markers had a chance to win.
             let hasOnlyHanLetters = scalars
@@ -111,29 +107,20 @@ enum AutomaticSourceLanguageDetector {
             // canonicalSourceHint yields only ja, zh or zh-Hant.
             if hasOnlyHanLetters, let hint = canonicalSourceHint(sourceHint) { return hint }
         }
-
         // Very short shared-Han labels and Latin abbreviations are ambiguous.
         guard alphabeticCount >= minimumAlphabeticCount else { return nil }
         guard let hypothesis = strongestHypothesis(for: text),
               hypothesis.confidence >= minimumConfidence,
               hypothesis.confidenceGap >= minimumConfidenceGap else { return nil }
-
         if ["id", "ms", "tl"].contains(hypothesis.languageCode) {
             if let refined = refinedLanguage(
-                in: text, markers: [("id", indonesianMarkers), ("ms", malayMarkers), ("tl", tagalogMarkers)]
-            ) {
-                return refined
-            }
+                in: text, markers: [("id", indonesianMarkers), ("ms", malayMarkers), ("tl", tagalogMarkers)]) { return refined }
             // A direct Malay or Tagalog result is authoritative; a bare `id` stays
             // unclassified because all three languages can collapse into Indonesian.
             return hypothesis.languageCode == "id" ? nil : hypothesis.languageCode
         }
-        if ["da", "no", "sv"].contains(hypothesis.languageCode),
-           let refined = refinedLanguage(
-               in: text, markers: [("da", danishMarkers), ("no", norwegianMarkers), ("sv", swedishMarkers)]
-           ) {
-            return refined
-        }
+        if ["da", "no", "sv"].contains(hypothesis.languageCode), let refined = refinedLanguage(
+               in: text, markers: [("da", danishMarkers), ("no", norwegianMarkers), ("sv", swedishMarkers)]) { return refined }
         return hypothesis.languageCode
     }
 
@@ -146,14 +133,9 @@ enum AutomaticSourceLanguageDetector {
 
     /// A fixed source is a one-language allowlist; auto mode uses the optional filter
     /// (empty translates every line).
-    static func allowsOCRText(
-        _ text: String,
-        configuredSourceLanguage: String,
-        automaticLanguageFilter: [String]
-    ) -> Bool {
+    static func allowsOCRText(_ text: String, configuredSourceLanguage: String, automaticLanguageFilter: [String]) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-
         if configuredSourceLanguage != "auto" {
             // Without an Apple classifier for the language, keep every line.
             guard automaticallyClassifiableLanguageCodes.contains(configuredSourceLanguage) else { return true }
@@ -168,13 +150,11 @@ enum AutomaticSourceLanguageDetector {
         let recognizer = NLLanguageRecognizer()
         recognizer.languageConstraints = recognizerLanguages
         recognizer.processString(text)
-
         var confidenceByLanguage: [String: Double] = [:]
         for (language, confidence) in recognizer.languageHypotheses(withMaximum: recognizerLanguages.count) {
             guard let canonical = canonicalLanguageCode(for: language.rawValue) else { continue }
             confidenceByLanguage[canonical] = max(confidenceByLanguage[canonical, default: 0], confidence)
         }
-
         let ranked = confidenceByLanguage.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
         guard let strongest = ranked.first else { return nil }
         let runnerUpConfidence = ranked.dropFirst().first?.value ?? 0
@@ -218,9 +198,7 @@ enum AutomaticSourceLanguageDetector {
         var tokens: Set<String> = []
         tokenizer.enumerateTokens(in: normalized.startIndex..<normalized.endIndex) { range, _ in
             let token = String(normalized[range])
-            if token.unicodeScalars.contains(where: \.properties.isAlphabetic) {
-                tokens.insert(token)
-            }
+            if token.unicodeScalars.contains(where: \.properties.isAlphabetic) { tokens.insert(token) }
             return true
         }
         return tokens
@@ -267,9 +245,7 @@ final class LanguageDetectionLRUCache<Key: Hashable, Value>: @unchecked Sendable
     private var clock: UInt64 = 0
     private var entries: [Key: Entry] = [:]
 
-    init(capacity: Int) {
-        self.capacity = max(1, capacity)
-    }
+    init(capacity: Int) { self.capacity = max(1, capacity) }
 
     /// Returns `.some(value)` for a cached entry (the value itself may be nil).
     func value(for key: Key) -> Value?? {

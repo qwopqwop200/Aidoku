@@ -54,12 +54,15 @@ extension DownloadsView.ViewModel {
 
     /// Background update that preserves user navigation and minimizes UI disruption
     private func performBackgroundUpdate() async {
-        await refreshCoordinator.refresh { [self] revision in
-            let newManga = await DownloadManager.shared.getAllDownloadedManga()
-            let newFormattedSize = await DownloadManager.shared.getFormattedTotalDownloadedSize()
-            guard refreshCoordinator.isCurrent(revision) else { return }
-            updateDataSelectively(newManga: newManga, newTotalSize: newFormattedSize)
-        }
+        await refreshCoordinator.refresh(backgroundUpdate)
+    }
+
+    private func backgroundUpdate(_ revision: UInt64) async {
+        // Fetch new data in background
+        let newManga = await DownloadManager.shared.getAllDownloadedManga()
+        let newFormattedSize = await DownloadManager.shared.getFormattedTotalDownloadedSize()
+        guard refreshCoordinator.isCurrent(revision) else { return }
+        updateDataSelectively(newManga: newManga, newTotalSize: newFormattedSize)
     }
 
     /// Intelligently update only changed data to preserve navigation state

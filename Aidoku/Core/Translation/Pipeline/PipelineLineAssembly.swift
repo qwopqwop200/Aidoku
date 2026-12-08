@@ -43,14 +43,7 @@ enum PipelineLineAssembly {
         let bias: Double
     }
 
-    static let model: Model? = {
-        var urls = [Bundle.main.url(forResource: "PipelineLineJoin", withExtension: "json")].compactMap { $0 }
-        if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
-            urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/PipelineLineJoin.json"))
-        }
-        return urls.lazy.compactMap { try? Data(contentsOf: $0) }
-            .compactMap { try? JSONDecoder().decode(Model.self, from: $0) }.first
-    }()
+    static let model: Model? = PipelineResource.decoded("PipelineLineJoin")
 
     /// The joined lines (the input unchanged without the model file).
     static func assemble(_ lines: [PipelineLine], layout: [PipelineLayoutRegion]) -> [PipelineLine] {
@@ -78,8 +71,7 @@ enum PipelineLineAssembly {
         }
         while var best = pairs.first {
             for pair in pairs.dropFirst() where pair.precedes(best) { best = pair }
-            let a = items[best.i]
-            let b = items[best.j]
+            let a = items[best.i], b = items[best.j]
             let box = a.box.union(b.box)
             var merged = a.line
             merged.polygon = PipelineRemovalMask.corners(box)
@@ -130,15 +122,12 @@ enum PipelineLineAssembly {
     /// cross overlap and offset, lengths, detector-flag agreement, scores, balloon relation, shared RF text
     /// region, the hand rule, fragment count, merged aspect and along overlap.
     private static func features(_ x: Item, _ y: Item, _ balloons: [CGRect], _ texts: [CGRect]) -> [Double]? {
-        let a = x.box
-        let b = y.box
+        let a = x.box, b = y.box
         var best: (n: CGFloat, vertical: Bool, t: CGFloat, tA: CGFloat, tB: CGFloat,
                    lA: CGFloat, lB: CGFloat, co: CGFloat, gap: CGFloat)?
         for vertical in [true, false] {
-            let tA = vertical ? a.width : a.height
-            let tB = vertical ? b.width : b.height
-            let lA = vertical ? a.height : a.width
-            let lB = vertical ? b.height : b.width
+            let tA = vertical ? a.width : a.height, tB = vertical ? b.width : b.height
+            let lA = vertical ? a.height : a.width, lB = vertical ? b.height : b.width
             let co = vertical
                 ? min(a.maxX, b.maxX) - max(a.minX, b.minX)
                 : min(a.maxY, b.maxY) - max(a.minY, b.minY)
@@ -158,8 +147,7 @@ enum PipelineLineAssembly {
         let (thinLength, thickLength) = g.tA <= g.tB ? (g.lA, g.lB) : (g.lB, g.lA)
         let centreA = v ? (a.minX + a.maxX) / 2 : (a.minY + a.maxY) / 2
         let centreB = v ? (b.minX + b.maxX) / 2 : (b.minY + b.maxY) / 2
-        let flags = x.flags + y.flags
-        let scores = x.scores + y.scores
+        let flags = x.flags + y.flags, scores = x.scores + y.scores
         let agree = Double(flags.filter { $0 == v }.count) / Double(flags.count)
         let relation: Double = switch (x.owner, y.owner) {
         case (nil, nil): 0
@@ -170,8 +158,7 @@ enum PipelineLineAssembly {
         let shared = texts.map { min(coverage(a, $0), coverage(b, $0)) }.max() ?? 0
         let rule = joinGap(a, b) != nil && layoutOK
         let union = a.union(b)
-        let length = v ? union.height : union.width
-        let width = v ? union.width : union.height
+        let length = v ? union.height : union.width, width = v ? union.width : union.height
         return [
             v ? 1 : 0, thick / g.t, g.gap / g.t, g.co / g.t, g.co / thick, abs(centreA - centreB) / g.t,
             thinLength / g.t, thickLength / thick, thinLength / thick,
@@ -185,10 +172,8 @@ enum PipelineLineAssembly {
     static func joinGap(_ a: CGRect, _ b: CGRect) -> CGFloat? {
         var best: CGFloat?
         for vertical in [true, false] {
-            let thicknessA = vertical ? a.width : a.height
-            let thicknessB = vertical ? b.width : b.height
-            let lengthA = vertical ? a.height : a.width
-            let lengthB = vertical ? b.height : b.width
+            let thicknessA = vertical ? a.width : a.height, thicknessB = vertical ? b.width : b.height
+            let lengthA = vertical ? a.height : a.width, lengthB = vertical ? b.height : b.width
             let crossOverlap = vertical
                 ? min(a.maxX, b.maxX) - max(a.minX, b.minX)
                 : min(a.maxY, b.maxY) - max(a.minY, b.minY)
@@ -219,8 +204,7 @@ enum PipelineLineAssembly {
     }
 
     private static func owner(_ box: CGRect, _ balloons: [CGRect]) -> Int? {
-        var best: Int?
-        var bestCoverage: CGFloat = 0
+        var best: Int?, bestCoverage: CGFloat = 0
         for (index, balloon) in balloons.enumerated() {
             let value = coverage(box, balloon)
             if value > bestCoverage {

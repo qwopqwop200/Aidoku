@@ -117,10 +117,7 @@ enum PipelineReplyText {
 
     /// A long source-matching run with hiragana grammar is a copied clause, even beside Korean.
     private static func containsCopiedJapaneseClause(source: String, translation: String) -> Bool {
-        func japanese(_ scalar: Unicode.Scalar) -> Bool {
-            (0x3040...0x30FF).contains(scalar.value) || (0x3400...0x9FFF).contains(scalar.value) ||
-                (0xFF66...0xFF9D).contains(scalar.value)
-        }
+        func japanese(_ scalar: Unicode.Scalar) -> Bool { isKana(scalar) || (0x3400...0x9FFF).contains(scalar.value) }
         func normalized(_ text: String) -> String {
             String(String.UnicodeScalarView(text.unicodeScalars.filter(japanese)))
         }

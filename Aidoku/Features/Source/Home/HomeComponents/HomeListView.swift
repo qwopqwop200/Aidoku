@@ -111,7 +111,7 @@ struct HomeListView: View {
                                     position: offset
                                 )
                                 .onAppear {
-                                    if offset >= max(0, entries.count - 12) { requestMore() }
+                                    if offset >= max(0, entries.count - 12) { HomeGridView.requestMore($loadingMore, loadMore) }
                                 }
                             }
                             loadMoreView
@@ -124,15 +124,6 @@ struct HomeListView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func requestMore() {
-        guard !loadingMore, let loadMore else { return }
-        loadingMore = true
-        Task {
-            defer { loadingMore = false }
-            await loadMore()
-        }
     }
 
     @ContentBuilder

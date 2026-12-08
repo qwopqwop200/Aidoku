@@ -107,14 +107,14 @@ final class NativeCoreMLModelStore: @unchecked Sendable {
         open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
     }
 
+    private static let retiredPrefixes = ["PP-OCRv6-Medium-", "PP-OCRv6-Small-", "PP-OCRv6-Tiny-"]
     /// Removes store copies of model tiers the pipeline no longer loads (never a leased copy).
     private func removeRetiredModelCopies() {
-        let retiredPrefixes = ["PP-OCRv6-Medium-", "PP-OCRv6-Small-", "PP-OCRv6-Tiny-"]
         let manager = FileManager.default
         guard let entries = try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { return }
         let leaseDirectory = root.appendingPathComponent(".leases", isDirectory: true)
         for entry in entries where entry.lastPathComponent.hasSuffix(".mlmodelc")
-            && retiredPrefixes.contains(where: { entry.lastPathComponent.hasPrefix($0) }) {
+            && Self.retiredPrefixes.contains(where: { entry.lastPathComponent.hasPrefix($0) }) {
             guard (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { continue }
             let leasePath = leaseDirectory.appendingPathComponent(entry.lastPathComponent + ".lock").path
             let lease = openLock(leasePath)
@@ -154,10 +154,8 @@ final class NativeCoreMLModelStore: @unchecked Sendable {
     }
 
     private static func isLegacyOCRGraph(_ data: Data) -> Bool {
-        let names = ["PP-OCRv6-Medium-RecWidths", "PP-OCRv6-Medium-DetShapes", "PP-OCRv6-Small-RecWidths",
-                     "PP-OCRv6-Small-DetShapes", "PP-OCRv6-Tiny-RecWidths", "PP-OCRv6-Tiny-DetShapes"]
         let text = String(decoding: data, as: UTF8.self)
-        return names.contains { name in
+        return retiredPrefixes.flatMap { [$0 + "RecWidths", $0 + "DetShapes"] }.contains { name in
             let pattern = #"/Bundle/Application/[0-9A-Fa-f-]{36}/Aidoku\.app/"# + name + #"\.mlmodelc/model\.mil"#
             return text.range(of: pattern, options: .regularExpression) != nil
         }

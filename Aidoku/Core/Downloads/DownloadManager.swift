@@ -623,6 +623,7 @@ extension DownloadManager {
 
     /// Load metadata from manga directory.
     private func findComicInfo(in directory: URL) -> ComicInfo? {
+        // check for ComicInfo.xml in any subdirectory
         for chapter in directory.contentsIncludingHidden.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             if let info = DownloadedChapterFile.comicInfo(in: chapter) { return info }
         }

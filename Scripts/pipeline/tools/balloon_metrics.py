@@ -4,7 +4,7 @@
 For each painted (non-synthetic) block whose source bounds lie >= 50% in a GT balloon: share of its text
 frame outside that mask, and the frame's fill of the mask.
 """
-import collections, json, statistics, sys
+import collections, json, sys
 from pathlib import Path
 import numpy as np
 

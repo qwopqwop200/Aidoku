@@ -39,6 +39,20 @@ class SourceSearchViewController: MangaCollectionViewController {
         super.init()
     }
 
+    override func configure() {
+        super.configure()
+
+        errorView.onRetry = { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            self.viewModel.loadManga(
+                searchText: self.searchText,
+                filters: self.enabledFilters,
+                force: true
+            )
+        }
+    }
+
     override func observe() {
         super.observe()
 

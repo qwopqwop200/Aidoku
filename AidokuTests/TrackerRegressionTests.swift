@@ -171,7 +171,7 @@ private actor OAuthRefreshBarrier {
     func release(_ value: OAuthResponse) { continuation?.resume(returning: value); continuation = nil }
 }
 
-private final class TrackerMutationReplay: URLProtocol {
+private final class TrackerMutationReplay: StubURLProtocol {
     final class State: @unchecked Sendable {
         private let lock = NSLock()
         private var status = 200
@@ -195,7 +195,6 @@ private final class TrackerMutationReplay: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool {
         ["api.myanimelist.net", "myanimelist.net", "shikimori.io", "api.bgm.tv", "bgm.tv"].contains(request.url?.host ?? "")
     }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url else { return }
         let (status, body) = Self.state.respond(request)
@@ -204,10 +203,9 @@ private final class TrackerMutationReplay: URLProtocol {
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
 }
 
-private final class MALRegistrationReplay: URLProtocol {
+private final class MALRegistrationReplay: StubURLProtocol {
     final class Log: @unchecked Sendable {
         private let lock = NSLock()
         private var entries: [URLRequest] = []
@@ -217,7 +215,6 @@ private final class MALRegistrationReplay: URLProtocol {
     }
     static let recorded = Log()
     override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.recorded.append(request)
         guard let url = request.url else { return }
@@ -236,7 +233,6 @@ private final class MALRegistrationReplay: URLProtocol {
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
 }
 
 private struct PageTrackingHistory: Sendable {

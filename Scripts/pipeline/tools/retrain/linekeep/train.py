@@ -16,7 +16,7 @@ thirds) the largest grid value with zero extra GT-line losses on held-out train 
 minimum over schemes. A GT line counts as covered when >= 50% of its 16x16 sample grid lies inside kept lines;
 "extra lost" = GT lines covered by all pre-gate lines but not by the kept ones.
 """
-import argparse, collections, json, os, re, sys, tempfile, time
+import argparse, collections, json, re, sys, tempfile, time
 from pathlib import Path
 import numpy as np
 import lightgbm as lgb
@@ -52,23 +52,6 @@ N = 16  # GT sample grid per side
 
 
 # ---------------- data ----------------
-def gt_lines():
-    """{page_id: [GT line boxes]} from canonical individual_premerge_bbox records, cached per GT file version."""
-    st = os.stat(ws.GT); key = f'{ws.GT}:{st.st_size}:{st.st_mtime_ns}'
-    cache = ws.data('retrain', 'linekeep', 'gt_lines.json')
-    if cache.exists():
-        c = json.load(open(cache))
-        if c.get('key') == key:
-            return c['lines']
-    out = collections.defaultdict(list)
-    for r in json.load(open(ws.GT))['records']:
-        if r['scope'] == 'individual_premerge_bbox' and r['status'] == 'canonical':
-            P_ = r['label']['polygon']; xs = [p['x'] for p in P_]; ys = [p['y'] for p in P_]
-            out[r['page_id']].append([min(xs), min(ys), max(xs), max(ys)])
-    json.dump({'key': key, 'lines': out}, open(cache, 'w'))
-    return out
-
-
 def area(b):
     return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
 
@@ -114,7 +97,7 @@ def make_page(p, lines, layout, W, H, gts, **kw):
 
 
 def load(prefix, raw=False):
-    prefix = prefix_path(prefix); G = gt_lines(); pages = []
+    prefix = prefix_path(prefix); G = ws.gt_lines(); pages = []
     for p in json.load(open(ws.MANIFEST))['pages']:  # manifest order (LightGBM row order matters)
         d = Path(f"{prefix}_{p['split']}")
         f = d / 'stages' / f"{p['page_id']}.front.json"

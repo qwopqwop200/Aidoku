@@ -142,26 +142,26 @@ struct TitleTranslationTests {
 }
 
 /// Settings of their own defaults suite with a model: the app has no default model, and the simulator's saved
-/// settings (which may or may not hold one) must not decide these tests.
-@MainActor private func isolatedSettings() -> ReaderTranslationSettings {
+/// settings (which may or may not hold one) must not decide these tests. Shared with MangaDescriptionTranslationTests.
+@MainActor func isolatedSettings() -> ReaderTranslationSettings {
     var settings = ReaderTranslationSettings(defaults: UserDefaults(suiteName: "TitleTranslationTests-\(UUID())")!)
     settings.model = "test-model"
     return settings
 }
 
-private actor TitleTestClient: RemoteTranslating {
-    let fail: Bool
+actor TitleTestClient: RemoteTranslating {
+    let fail: Bool, text: String
     private(set) var requests: [RemoteTranslationRequest] = []
-    init(fail: Bool = false) { self.fail = fail }
+    init(fail: Bool = false, text: String = "일본어 제목") { self.fail = fail; self.text = text }
     func translate(_ request: RemoteTranslationRequest, configuration: RemoteTranslationConfiguration) async throws -> RemoteTranslationBatchResult {
         requests.append(request)
         if fail { throw URLError(.notConnectedToInternet) }
-        return RemoteTranslationBatchResult(translations: request.segments.map { .init(id: $0.id, text: "일본어 제목") },
+        return RemoteTranslationBatchResult(translations: request.segments.map { .init(id: $0.id, text: text) },
                                             source: .network, providerRequestID: nil)
     }
 }
 
-@MainActor private final class TitleCacheFixture {
+@MainActor final class TitleCacheFixture {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("title-cache-" + UUID().uuidString)
     lazy var disk = ReaderTranslationDiskCache(directory: root)
     deinit { try? FileManager.default.removeItem(at: root) }

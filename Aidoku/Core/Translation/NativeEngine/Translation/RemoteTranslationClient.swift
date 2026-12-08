@@ -197,11 +197,7 @@ actor CustomProtocolPreferenceRegistry {
         return entry.candidateProtocol
     }
 
-    func reportUnsupported(
-        key: Key,
-        failedProtocol: RemoteTranslationProtocol,
-        alternateProtocol: RemoteTranslationProtocol
-    ) {
+    func reportUnsupported(key: Key, failedProtocol: RemoteTranslationProtocol, alternateProtocol: RemoteTranslationProtocol) {
         var entry = entries[key] ?? Entry()
         if entry.successfulPreference == failedProtocol { entry.successfulPreference = nil }
         entry.candidateProtocol = alternateProtocol
@@ -317,9 +313,7 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
             return result
         }
         var effectiveRequest = request
-        if !rechecksImageSupport, imageSupport.status(for: configuration) == .unsupported {
-            effectiveRequest.imageJPEG = nil
-        }
+        if !rechecksImageSupport, imageSupport.status(for: configuration) == .unsupported { effectiveRequest.imageJPEG = nil }
         do {
             return try await translateRecoveringSourceAlignment(effectiveRequest, configuration: configuration)
         } catch is UnsupportedImageInput {
@@ -335,9 +329,7 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         configuration: RemoteTranslationConfiguration
     ) async throws -> RemoteTranslationBatchResult {
         let result = try await translateUsingSupportedProtocol(request, configuration: configuration)
-        if request.imageJPEG != nil {
-            imageSupport.record(.supported, for: configuration)
-        }
+        if request.imageJPEG != nil { imageSupport.record(.supported, for: configuration) }
         return try await TranslationHTTPCodec.recoveringIndependentSourceAlignment(request: request, result: result) { isolated in
             // Below the recovery entry point: a confirmed coinciding translation is not retried again.
             try await self.translateUsingSupportedProtocol(isolated, configuration: configuration)
@@ -348,10 +340,7 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         _ request: RemoteTranslationRequest,
         configuration: RemoteTranslationConfiguration
     ) async throws -> RemoteTranslationBatchResult {
-        guard configuration.provider == .custom else {
-            return try await translateOnce(request, configuration: configuration)
-        }
-
+        guard configuration.provider == .custom else { return try await translateOnce(request, configuration: configuration) }
         let key = try Self.protocolPreferenceKey(for: configuration)
         let selection = await protocolPreferences.begin(key: key, configured: configuration.apiProtocol)
         let preferredProtocol: RemoteTranslationProtocol
@@ -365,7 +354,6 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
             try await Task.sleep(nanoseconds: Self.protocolProbeGraceNanoseconds)
             preferredProtocol = await protocolPreferences.resolvedProtocol(key: key, probeToken: token) ?? configured
         }
-
         struct UnsupportedEndpoint: Error {}
         func attempt(
             _ apiProtocol: RemoteTranslationProtocol,
@@ -387,16 +375,13 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
                 throw error
             }
         }
-
         let preferredConfiguration = try Self.configuration(configuration, replacingAPIProtocol: preferredProtocol)
         do {
             return try await attempt(preferredProtocol, configuration: preferredConfiguration, allowsFallback: true)
         } catch is UnsupportedEndpoint {
             let alternateProtocol: RemoteTranslationProtocol = preferredProtocol == .responses ? .chatCompletions : .responses
             let alternateConfiguration = try Self.configuration(configuration, replacingAPIProtocol: alternateProtocol)
-            await protocolPreferences.reportUnsupported(
-                key: key, failedProtocol: preferredProtocol, alternateProtocol: alternateProtocol
-            )
+            await protocolPreferences.reportUnsupported(key: key, failedProtocol: preferredProtocol, alternateProtocol: alternateProtocol)
             return try await attempt(alternateProtocol, configuration: alternateConfiguration, allowsFallback: false)
         }
     }
@@ -409,7 +394,6 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         let endpointStartedAt = ProcessInfo.processInfo.systemUptime
         let endpoint = try configuration.validatedEndpoint()
         Self.recordPhase("endpoint", segmentCount: segmentCount, since: endpointStartedAt)
-
         let keychainStartedAt = ProcessInfo.processInfo.systemUptime
         let apiKey: String
         do {
@@ -421,13 +405,11 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         }
         guard KeychainTranslationCredentialStore.isStorableSecret(apiKey) else { throw RemoteTranslationError.credentialAccessFailed }
         Self.recordPhase("keychain", segmentCount: segmentCount, since: keychainStartedAt)
-
         if request.translatesPageLettering == true {
             // The one-call page path skips compact-output negotiation.
             return try await exchange(request, configuration: configuration, endpoint: endpoint, apiKey: apiKey,
                 chatOptions: .standard).batch
         }
-
         let compactKey = try Self.compactCapabilityKey(for: configuration)
         if Self.usesCompactOutput(configuration: configuration, request: request, state: .eligible) {
             try await compactOutput.waitForMetadata(endpoint: compactKey, account: configuration.credentialAccount)
@@ -455,9 +437,7 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         }
         let result = try await exchange(request, configuration: configuration, endpoint: endpoint, apiKey: apiKey,
                                         chatOptions: .standard)
-        if result.identifiesStructuredOutputServer, configuration.provider == .custom {
-            compactOutput.markEligible(compactKey)
-        }
+        if result.identifiesStructuredOutputServer, configuration.provider == .custom { compactOutput.markEligible(compactKey) }
         return result.batch
     }
 
@@ -501,11 +481,8 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         urlRequest.setValue("Aidoku-iOS/1", forHTTPHeaderField: "User-Agent")
-        urlRequest.httpBody = try TranslationHTTPCodec.requestBody(
-            configuration: configuration, request: request, chatOptions: chatOptions
-        )
+        urlRequest.httpBody = try TranslationHTTPCodec.requestBody(configuration: configuration, request: request, chatOptions: chatOptions)
         Self.recordPhase("encode", segmentCount: segmentCount, since: encodeStartedAt)
-
         // SSE framing repeats per-chunk metadata; the assembled content is still bounded by the parser.
         let maximumBodyBytes = chatOptions.stream
             ? configuration.maximumResponseBytes.multipliedReportingOverflow(by: 8).partialValue
@@ -515,9 +492,8 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         if let origin { _ = connectionWarmth.begin(origin, warmUp: false, now: ProcessInfo.processInfo.systemUptime) }
         defer { if let origin { connectionWarmth.end(origin, now: ProcessInfo.processInfo.systemUptime) } }
         do {
-            transportResponse = try await transport.data(
-                for: urlRequest, maximumResponseBytes: maximumBodyBytes, bypassesProxy: endpoint.scheme == "http"
-            )
+            transportResponse = try await transport.data(for: urlRequest, maximumResponseBytes: maximumBodyBytes,
+                                                         bypassesProxy: endpoint.scheme == "http")
         } catch let error where error is CancellationError || error is RemoteTranslationError {
             throw error
         } catch let error as URLError {
@@ -531,11 +507,8 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         }
         let body = transportResponse.data
         let response = transportResponse.response
-        TranslationPerformanceDiagnostics.transportCompleted(
-            segmentCount: segmentCount, responseBytes: body.count,
-            statusCode: response.statusCode, metrics: transportResponse.metrics
-        )
-
+        TranslationPerformanceDiagnostics.transportCompleted(segmentCount: segmentCount, responseBytes: body.count,
+                                                             statusCode: response.statusCode, metrics: transportResponse.metrics)
         try Task.checkCancellation()
         let requestID = sanitizedRequestID(response.value(forHTTPHeaderField: "x-request-id"))
         guard (200...299).contains(response.statusCode) else {
@@ -595,10 +568,8 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
     }
 
     private static func recordPhase(_ phase: String, segmentCount: Int, since startedAt: TimeInterval) {
-        TranslationPerformanceDiagnostics.clientPhaseCompleted(
-            phase: phase, segmentCount: segmentCount,
-            elapsedMilliseconds: TranslationPerformanceDiagnostics.elapsedMilliseconds(since: startedAt)
-        )
+        TranslationPerformanceDiagnostics.clientPhaseCompleted(phase: phase, segmentCount: segmentCount,
+            elapsedMilliseconds: TranslationPerformanceDiagnostics.elapsedMilliseconds(since: startedAt))
     }
 
     private static func isUnsupportedEndpoint(_ error: RemoteTranslationError) -> Bool {
@@ -630,14 +601,9 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
     private static func protocolPreferenceKey(
         for configuration: RemoteTranslationConfiguration
     ) throws -> CustomProtocolPreferenceRegistry.Key {
-        CustomProtocolPreferenceRegistry.Key(
-            provider: configuration.provider,
-            endpointNamespace: try protocolEndpointNamespace(for: configuration).absoluteString,
-            configuredProtocol: configuration.apiProtocol,
-            model: configuration.model,
-            credentialAccount: configuration.credentialAccount,
-            credentialGeneration: configuration.credentialGeneration
-        )
+        .init(provider: configuration.provider, endpointNamespace: try protocolEndpointNamespace(for: configuration).absoluteString,
+              configuredProtocol: configuration.apiProtocol, model: configuration.model,
+              credentialAccount: configuration.credentialAccount, credentialGeneration: configuration.credentialGeneration)
     }
 
     /// Switches protocol from the normalized namespace, so a base URL entered as a complete
@@ -649,23 +615,15 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         guard apiProtocol != configuration.apiProtocol else { return configuration }
         let namespace = try protocolEndpointNamespace(for: configuration)
         return RemoteTranslationConfiguration(
-            provider: configuration.provider,
-            apiProtocol: apiProtocol,
-            baseURL: namespace.absoluteString,
-            model: configuration.model,
-            credentialAccount: configuration.credentialAccount,
-            credentialGeneration: configuration.credentialGeneration,
-            instructions: configuration.instructions,
-            reasoningEffort: configuration.reasoningEffort,
-            timeout: configuration.timeout,
+            provider: configuration.provider, apiProtocol: apiProtocol, baseURL: namespace.absoluteString,
+            model: configuration.model, credentialAccount: configuration.credentialAccount,
+            credentialGeneration: configuration.credentialGeneration, instructions: configuration.instructions,
+            reasoningEffort: configuration.reasoningEffort, timeout: configuration.timeout,
             maximumResponseBytes: configuration.maximumResponseBytes,
-            allowsInsecureLocalhostForDevelopment: configuration.allowsInsecureLocalhostForDevelopment
-        )
+            allowsInsecureLocalhostForDevelopment: configuration.allowsInsecureLocalhostForDevelopment)
     }
 
-    private static func protocolEndpointNamespace(
-        for configuration: RemoteTranslationConfiguration
-    ) throws -> URL {
+    private static func protocolEndpointNamespace(for configuration: RemoteTranslationConfiguration) throws -> URL {
         let normalizationError = RemoteTranslationError.invalidConfiguration("provider endpoint could not be normalized")
         guard var components = URLComponents(url: try configuration.validatedEndpoint(), resolvingAgainstBaseURL: false) else {
             throw normalizationError
@@ -673,9 +631,7 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         var segments = components.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         switch configuration.apiProtocol {
         case .responses:
-            if segments.last?.caseInsensitiveCompare("responses") == .orderedSame {
-                segments.removeLast()
-            }
+            if segments.last?.caseInsensitiveCompare("responses") == .orderedSame { segments.removeLast() }
         case .chatCompletions:
             if segments.count >= 2,
                segments[segments.count - 2].caseInsensitiveCompare("chat") == .orderedSame,

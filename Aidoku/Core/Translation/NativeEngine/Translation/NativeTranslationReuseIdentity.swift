@@ -24,24 +24,15 @@ struct NativeTranslationReuseIdentity: Hashable, Sendable {
     func canRemainVisibleWhileRefreshing(expected: NativeTranslationReuseIdentity) -> Bool {
         guard let sourceSegment = cacheKey.segments.first(where: { $0.id == segmentID }),
               let expectedSegment = expected.cacheKey.segments.first(where: { $0.id == expected.segmentID }) else { return false }
-        return sourceSegment.text == expectedSegment.text &&
-            sourceSegment.bounds == expectedSegment.bounds &&
-            cacheKey.imageDigest == expected.cacheKey.imageDigest &&
-            cacheKey.roleVerificationPolicy == expected.cacheKey.roleVerificationPolicy &&
-            cacheKey.imageSupportRevision == expected.cacheKey.imageSupportRevision &&
-            cacheKey.sfxPolicy == expected.cacheKey.sfxPolicy &&
-            cacheKey.backgroundPolicy == expected.cacheKey.backgroundPolicy &&
-            cacheKey.letteringPolicy == expected.cacheKey.letteringPolicy &&
-            cacheKey.version == expected.cacheKey.version &&
-            cacheKey.provider == expected.cacheKey.provider &&
-            cacheKey.apiProtocol == expected.cacheKey.apiProtocol &&
-            cacheKey.endpointNamespace == expected.cacheKey.endpointNamespace &&
-            cacheKey.model == expected.cacheKey.model &&
-            cacheKey.credentialAccount == expected.cacheKey.credentialAccount &&
-            cacheKey.credentialGeneration == expected.cacheKey.credentialGeneration &&
-            cacheKey.sourceLanguage == expected.cacheKey.sourceLanguage &&
-            cacheKey.targetLanguage == expected.cacheKey.targetLanguage &&
-            cacheKey.instructions == expected.cacheKey.instructions &&
-            cacheKey.reasoningEffort == expected.cacheKey.reasoningEffort
+        let (key, other) = (cacheKey, expected.cacheKey)
+        return sourceSegment.text == expectedSegment.text && sourceSegment.bounds == expectedSegment.bounds &&
+            key.imageDigest == other.imageDigest && key.roleVerificationPolicy == other.roleVerificationPolicy &&
+            key.imageSupportRevision == other.imageSupportRevision && key.sfxPolicy == other.sfxPolicy &&
+            key.backgroundPolicy == other.backgroundPolicy && key.letteringPolicy == other.letteringPolicy &&
+            key.version == other.version && key.provider == other.provider && key.apiProtocol == other.apiProtocol &&
+            key.endpointNamespace == other.endpointNamespace && key.model == other.model &&
+            key.credentialAccount == other.credentialAccount && key.credentialGeneration == other.credentialGeneration &&
+            key.sourceLanguage == other.sourceLanguage && key.targetLanguage == other.targetLanguage &&
+            key.instructions == other.instructions && key.reasoningEffort == other.reasoningEffort
     }
 }

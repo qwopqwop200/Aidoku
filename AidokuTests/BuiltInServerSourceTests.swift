@@ -37,7 +37,7 @@ struct BuiltInServerSourceTests {
 
 /// Serves `bytes` bytes (taken from the last path component) in 1 KiB chunks with no
 /// Content-Length, so only the streamed byte count can enforce the limit.
-private final class StreamedBodyProtocol: URLProtocol, @unchecked Sendable {
+private final class StreamedBodyProtocol: StubURLProtocol, @unchecked Sendable {
     static func session() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForResource = 5
@@ -50,7 +50,6 @@ private final class StreamedBodyProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host?.hasSuffix(".invalid") == true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         guard let url = request.url, let total = Int(url.lastPathComponent),
@@ -68,6 +67,4 @@ private final class StreamedBodyProtocol: URLProtocol, @unchecked Sendable {
         }
         client?.urlProtocolDidFinishLoading(self)
     }
-
-    override func stopLoading() {}
 }

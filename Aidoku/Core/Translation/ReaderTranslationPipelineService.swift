@@ -252,15 +252,7 @@ actor ReaderTranslationPipelineService {
         flight.consumers += 1
         defer { leave(key, flight, consumer) }
         // A cancelled consumer returns at once instead of waiting for the others' page.
-        let once = PipelineResumeOnce<PageOutput>()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<PageOutput, Error>) in
-                once.install(continuation)
-                Task { once.resume(with: await flight.task.result) }
-            }
-        } onCancel: {
-            once.resume(with: .failure(CancellationError()))
-        }
+        return try await PipelineResumeOnce.result(of: flight.task)
     }
 
     private func leave(_ key: String, _ flight: Flight, _ consumer: UUID) {
@@ -809,18 +801,8 @@ enum PipelinePaidRequest {
     private static let orphans = PipelineOrphanCounter()
 
     static func awaitUnlessCancelled<T: Sendable>(_ request: Task<T, Error>) async throws -> T {
-        let once = PipelineResumeOnce<T>()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-                once.install(continuation)
-                Task {
-                    let result = await request.result
-                    once.resume(with: result)
-                }
-            }
-        } onCancel: {
+        try await PipelineResumeOnce.result(of: request) {
             if orphans.adopt(request, limit: maximumOrphans) == false { request.cancel() }
-            once.resume(with: .failure(CancellationError()))
         }
     }
 
@@ -832,15 +814,7 @@ enum PipelinePaidRequest {
         let consumer = UUID()
         priorities.set(priority, for: consumer)
         defer { priorities.set(.prefetch, for: consumer) }
-        let once = PipelineResumeOnce<T>()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-                once.install(continuation)
-                Task { once.resume(with: await request.result) }
-            }
-        } onCancel: {
-            once.resume(with: .failure(CancellationError()))
-        }
+        return try await PipelineResumeOnce.result(of: request)
     }
 }
 
@@ -931,6 +905,20 @@ final class PipelineResumeOnce<T: Sendable>: @unchecked Sendable {
     private var continuation: CheckedContinuation<T, Error>?
     private var pending: Result<T, Error>?
     private var done = false
+
+    /// `task`'s result; a cancelled waiter runs `onCancel` and throws at once instead of waiting.
+    static func result(of task: Task<T, Error>, onCancel: @Sendable () -> Void = {}) async throws -> T {
+        let once = PipelineResumeOnce<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+                once.install(continuation)
+                Task { once.resume(with: await task.result) }
+            }
+        } onCancel: {
+            onCancel()
+            once.resume(with: .failure(CancellationError()))
+        }
+    }
 
     func install(_ continuation: CheckedContinuation<T, Error>) {
         lock.lock()

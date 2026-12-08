@@ -11,10 +11,8 @@ enum TranslationCacheError: Error, Equatable, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsafeStorageObject:
-            NSLocalizedString("TRANSLATION_ERROR_CACHE_STORAGE")
-        case .persistenceFailure:
-            NSLocalizedString("TRANSLATION_ERROR_CACHE_SAVE")
+        case .unsafeStorageObject: NSLocalizedString("TRANSLATION_ERROR_CACHE_STORAGE")
+        case .persistenceFailure: NSLocalizedString("TRANSLATION_ERROR_CACHE_SAVE")
         }
     }
 }
@@ -40,10 +38,7 @@ actor TranslationCache {
     private var storageGeneration: UInt64 = 0
 
     init(maxSizeMiB: Int = 10, storageRootURL: URL? = nil) {
-        let root = storageRootURL ?? FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first.map { $0.appendingPathComponent("ReaderTranslation", isDirectory: true) }
+        let root = storageRootURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first.map { $0.appendingPathComponent("ReaderTranslation", isDirectory: true) }
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("ReaderTranslation", isDirectory: true)
         self.storageRootURL = root.appendingPathComponent("browser-app", isDirectory: true).standardizedFileURL
         self.maximumBytes = maxSizeMiB * 1024 * 1024
@@ -144,9 +139,7 @@ actor TranslationCache {
     }
 
     private func trimMemoryToBudget() {
-        while memoryBytes > maximumBytes, let oldestMemoryKey {
-            removeMemoryEntry(oldestMemoryKey)
-        }
+        while memoryBytes > maximumBytes, let oldestMemoryKey { removeMemoryEntry(oldestMemoryKey) }
     }
 }
 

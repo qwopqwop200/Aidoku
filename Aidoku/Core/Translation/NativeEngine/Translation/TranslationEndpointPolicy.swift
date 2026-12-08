@@ -9,7 +9,6 @@ enum TranslationEndpointPolicy {
               !rawValue.contains(where: { $0.isWhitespace }), !rawValue.contains("\\") else {
             throw RemoteTranslationError.invalidConfiguration("provider URL is blank, too long, or contains whitespace")
         }
-
         guard var components = URLComponents(string: rawValue), let rawScheme = components.scheme,
               let rawHost = components.host, !rawHost.isEmpty else {
             throw RemoteTranslationError.invalidConfiguration("provider URL requires a scheme and host")
@@ -18,15 +17,11 @@ enum TranslationEndpointPolicy {
               components.fragment == nil else {
             throw RemoteTranslationError.invalidConfiguration("provider URL cannot contain credentials, a query, or a fragment")
         }
-
         let scheme = rawScheme.lowercased()
         let host = rawHost.lowercased()
         components.scheme = scheme
         components.host = host
-        if (components.port == 443 && scheme == "https") || (components.port == 80 && scheme == "http") {
-            components.port = nil
-        }
-
+        if (components.port == 443 && scheme == "https") || (components.port == 80 && scheme == "http") { components.port = nil }
         switch scheme {
         case "https":
             break
@@ -40,7 +35,6 @@ enum TranslationEndpointPolicy {
         default:
             throw RemoteTranslationError.insecureEndpoint
         }
-
         let decodedSegments = components.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard !decodedSegments.contains(where: { $0 == "." || $0 == ".." }) else {
             throw RemoteTranslationError.invalidConfiguration("provider URL path cannot contain traversal segments")
@@ -49,22 +43,18 @@ enum TranslationEndpointPolicy {
         guard !encodedPath.contains("%2f"), !encodedPath.contains("%5c"), !encodedPath.contains("%00") else {
             throw RemoteTranslationError.invalidConfiguration("provider URL path contains an unsafe encoded separator")
         }
-
         let (expectedSuffix, oppositeSuffix) = configuration.apiProtocol == .responses
             ? (["responses"], ["chat", "completions"])
             : (["chat", "completions"], ["responses"])
-
         if hasSuffix(decodedSegments, oppositeSuffix) {
             throw RemoteTranslationError.invalidConfiguration("provider URL endpoint does not match the selected protocol")
         }
-
         var resultSegments = decodedSegments
         if !hasSuffix(resultSegments, expectedSuffix) {
             if resultSegments.isEmpty { resultSegments.append("v1") }
             resultSegments.append(contentsOf: expectedSuffix)
         }
         components.path = "/" + resultSegments.joined(separator: "/")
-
         guard let endpoint = components.url, endpoint.host != nil else {
             throw RemoteTranslationError.invalidConfiguration("provider endpoint could not be constructed")
         }

@@ -111,15 +111,23 @@ extension DownloadedMangaView.ViewModel {
 
     /// Background update that preserves scroll position and selection state
     private func performBackgroundUpdate() async {
-        await refreshCoordinator.refresh { [self] revision in
-            let newChapters = await DownloadManager.shared.getDownloadedChapters(for: manga.mangaIdentifier)
-            let updatedMangaStatus = await fetchUpdatedMangaLibraryStatus()
-            guard refreshCoordinator.isCurrent(revision) else { return }
-            if updatedMangaStatus != manga.isInLibrary {
-                updateMangaLibraryStatus(to: updatedMangaStatus)
-            }
-            updateChaptersSelectively(newChapters: newChapters)
+        await refreshCoordinator.refresh(backgroundUpdate)
+    }
+
+    private func backgroundUpdate(_ revision: UInt64) async {
+        // Fetch updates in background
+        let newChapters = await DownloadManager.shared.getDownloadedChapters(for: manga.mangaIdentifier)
+        let updatedMangaStatus = await fetchUpdatedMangaLibraryStatus()
+
+        guard refreshCoordinator.isCurrent(revision) else { return }
+
+        // Update library status immediately (doesn't affect list)
+        if updatedMangaStatus != manga.isInLibrary {
+            updateMangaLibraryStatus(to: updatedMangaStatus)
         }
+
+        // Selective chapter list updates
+        updateChaptersSelectively(newChapters: newChapters)
     }
 
     /// Update only changed chapters to preserve scroll position

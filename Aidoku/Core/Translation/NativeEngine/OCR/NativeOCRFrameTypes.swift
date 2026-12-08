@@ -4,9 +4,7 @@ import Foundation
 /// read as pixels.
 @available(iOS 18.0, *)
 struct NativeOCRRGBAFrame: Sendable {
-    let width: Int
-    let height: Int
-    let bytesPerRow: Int
+    let width, height, bytesPerRow: Int
     let bytes: [UInt8]
 
     init?(width: Int, height: Int, bytesPerRow: Int? = nil, bytes: [UInt8]) {

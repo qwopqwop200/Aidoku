@@ -67,12 +67,6 @@ actor ReaderTranslationImageLoader {
         }
     }
 
-    private static func headerPixelSize(at url: URL) -> (width: Int, height: Int)? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
-        else { return nil }
-        return ImagePixelCap.pixelSize(of: source)
-    }
-
     private func loadURL(_ url: URL, page: Page,
                          archiveSource: ReaderTemporaryPageStore.ArchiveImageSource? = nil) async throws -> UIImage {
         try Task.checkCancellation()
@@ -94,7 +88,9 @@ actor ReaderTranslationImageLoader {
             } else {
                 bytes = TranslationImageWorkBudget.decodedBytes(at: url)
                 // An over-cap file decodes as a bounded thumbnail on any pipeline.
-                if request.thumbnail == nil, let size = Self.headerPixelSize(at: url),
+                if request.thumbnail == nil,
+                   let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+                   let size = ImagePixelCap.pixelSize(of: source),
                    let thumbnail = ImagePixelCap.thumbnailOptions(width: size.width, height: size.height) {
                     request.thumbnail = thumbnail
                 }

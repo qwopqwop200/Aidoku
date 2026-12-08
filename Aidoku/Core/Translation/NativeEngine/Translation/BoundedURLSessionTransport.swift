@@ -46,16 +46,11 @@ final class BoundedURLSessionTransport: NSObject, TranslationHTTPTransport, @unc
         func completedResponse(at completedAt: TimeInterval) -> TranslationHTTPResponse? {
             guard let response else { return nil }
             let bodyStartedAt = firstBodyByteAt ?? responseHeadersAt
-            return TranslationHTTPResponse(
-                data: data,
-                response: response,
-                metrics: TranslationHTTPTransportMetrics(
-                    responseHeadersMilliseconds: responseHeadersAt.map { Self.elapsedMilliseconds(from: startedAt, to: $0) },
-                    firstBodyByteMilliseconds: firstBodyByteAt.map { Self.elapsedMilliseconds(from: startedAt, to: $0) },
-                    bodyMilliseconds: bodyStartedAt.map { Self.elapsedMilliseconds(from: $0, to: completedAt) },
-                    totalMilliseconds: Self.elapsedMilliseconds(from: startedAt, to: completedAt)
-                )
-            )
+            return TranslationHTTPResponse(data: data, response: response, metrics: TranslationHTTPTransportMetrics(
+                responseHeadersMilliseconds: responseHeadersAt.map { Self.elapsedMilliseconds(from: startedAt, to: $0) },
+                firstBodyByteMilliseconds: firstBodyByteAt.map { Self.elapsedMilliseconds(from: startedAt, to: $0) },
+                bodyMilliseconds: bodyStartedAt.map { Self.elapsedMilliseconds(from: $0, to: completedAt) },
+                totalMilliseconds: Self.elapsedMilliseconds(from: startedAt, to: completedAt)))
         }
 
         private static func elapsedMilliseconds(from start: TimeInterval, to end: TimeInterval) -> Double {
@@ -113,7 +108,6 @@ final class BoundedURLSessionTransport: NSObject, TranslationHTTPTransport, @unc
             throw RemoteTranslationError.invalidConfiguration("response size limit must be positive")
         }
         try Task.checkCancellation()
-
         let taskBox = CancellableTaskBox()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -122,7 +116,6 @@ final class BoundedURLSessionTransport: NSObject, TranslationHTTPTransport, @unc
                 let key = requestKey(session: session, task: task)
                 let state = RequestState(maximumResponseBytes: maximumResponseBytes, continuation: continuation)
                 stateLock.withLock { states[key] = state }
-
                 // Install after registering the continuation so a racing cancellation can complete it.
                 taskBox.install(task)
                 task.resume()
@@ -157,7 +150,6 @@ final class BoundedURLSessionTransport: NSObject, TranslationHTTPTransport, @unc
             finish(key: key, result: .failure(RemoteTranslationError.invalidResponse("the provider did not return an HTTP response")))
             return
         }
-
         stateLock.lock()
         guard let state = states[key] else {
             stateLock.unlock()
@@ -171,7 +163,6 @@ final class BoundedURLSessionTransport: NSObject, TranslationHTTPTransport, @unc
             state.responseHeadersAt = ProcessInfo.processInfo.systemUptime
         }
         stateLock.unlock()
-
         if tooLarge {
             completionHandler(.cancel)
             finish(key: key, result: .failure(RemoteTranslationError.responseTooLarge))
@@ -183,21 +174,17 @@ final class BoundedURLSessionTransport: NSObject, TranslationHTTPTransport, @unc
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         let key = requestKey(session: session, task: dataTask)
         var oversizedState: RequestState?
-
         stateLock.lock()
         if let state = states[key] {
             let nextCount = state.data.count.addingReportingOverflow(data.count)
             if nextCount.overflow || nextCount.partialValue > state.maximumResponseBytes {
                 oversizedState = states.removeValue(forKey: key)
             } else {
-                if state.firstBodyByteAt == nil {
-                    state.firstBodyByteAt = ProcessInfo.processInfo.systemUptime
-                }
+                if state.firstBodyByteAt == nil { state.firstBodyByteAt = ProcessInfo.processInfo.systemUptime }
                 state.data.append(data)
             }
         }
         stateLock.unlock()
-
         if let oversizedState {
             dataTask.cancel()
             oversizedState.continuation.resume(throwing: RemoteTranslationError.responseTooLarge)
@@ -208,7 +195,6 @@ final class BoundedURLSessionTransport: NSObject, TranslationHTTPTransport, @unc
         let key = requestKey(session: session, task: task)
         let state = stateLock.withLock { states.removeValue(forKey: key) }
         guard let state else { return }
-
         let completedAt = ProcessInfo.processInfo.systemUptime
         if let error {
             state.continuation.resume(throwing: error)

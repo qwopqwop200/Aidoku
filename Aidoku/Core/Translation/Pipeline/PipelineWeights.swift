@@ -10,13 +10,8 @@ private enum PipelineWeightFile {
     }
 
     static let tables: Tables = {
-        var urls = [Bundle.main.url(forResource: "PipelineWeights", withExtension: "bin")].compactMap { $0 }
-        if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
-            urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/PipelineWeights.bin"))
-        }
-        guard let data = urls.lazy.compactMap({ try? Data(contentsOf: $0) }).first else {
-            fatalError("PipelineWeights.bin is missing from the bundle")
-        }
+        guard let data = PipelineStyleParameters.resourceURLs("PipelineWeights", "bin").lazy
+            .compactMap({ try? Data(contentsOf: $0) }).first else { fatalError("PipelineWeights.bin is missing from the bundle") }
         var offset = 0
         func read<T>(_: T.Type) -> [T] {
             let count = Int(UInt32(littleEndian: data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }))
@@ -54,12 +49,8 @@ private enum PipelineOutlineConstants {
     }
 
     static let file: File = {
-        var urls = [Bundle.main.url(forResource: "PipelineOutlineWidth", withExtension: "json")].compactMap { $0 }
-        if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
-            urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/PipelineOutlineWidth.json"))
-        }
-        guard let file = urls.lazy.compactMap({ try? Data(contentsOf: $0) })
-            .compactMap({ try? JSONDecoder().decode(File.self, from: $0) }).first,
+        guard let file = PipelineStyleParameters.resourceURLs("PipelineOutlineWidth", "json").lazy
+            .compactMap({ try? Data(contentsOf: $0) }).compactMap({ try? JSONDecoder().decode(File.self, from: $0) }).first,
             file.presencePage.count == 3, file.ringLine.count == 3
         else { fatalError("PipelineOutlineWidth.json (presencePage, ringLine) is missing from the bundle") }
         return file
@@ -71,6 +62,14 @@ enum PipelineRemovalMaskWeights {
 }
 
 enum PipelineStyleParameters {
+    /// Resource `name.ext` in the bundle, then under $AIDOKU_PIPELINE_ROOT (Aidoku/Resources/Translation).
+    static func resourceURLs(_ name: String, _ ext: String) -> [URL] {
+        var urls = [Bundle.main.url(forResource: name, withExtension: ext)].compactMap { $0 }
+        if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
+            urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/\(name).\(ext)"))
+        }
+        return urls
+    }
     static var fillPass1: PipelineStyleForest { PipelineWeightFile.tables.fillPass1 }
     static var fillPass2: PipelineStyleForest { PipelineWeightFile.tables.fillPass2 }
     static var outline: PipelineStyleForest { PipelineWeightFile.tables.outline }

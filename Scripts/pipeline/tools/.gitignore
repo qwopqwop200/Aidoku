@@ -9,5 +9,4 @@
 *.bin
 *.txt
 *.out
-__pycache__/
 mc/

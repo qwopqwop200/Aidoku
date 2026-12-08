@@ -24,11 +24,7 @@ enum PipelineFontCorrection {
     }
 
     static let model: Model? = {
-        var urls = [Bundle.main.url(forResource: "PipelineFontSize", withExtension: "json")].compactMap { $0 }
-        if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
-            urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/PipelineFontSize.json"))
-        }
-        return urls.lazy.compactMap { try? Data(contentsOf: $0) }
+        PipelineStyleParameters.resourceURLs("PipelineFontSize", "json").lazy.compactMap { try? Data(contentsOf: $0) }
             .compactMap { try? JSONDecoder().decode(Model.self, from: $0) }
             .first { $0.cellWeights.count == 12 }
     }()

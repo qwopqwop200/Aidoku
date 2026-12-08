@@ -577,8 +577,6 @@
 "TRANSLATION_REASONING_HIGH" = "높음";
 "TRANSLATION_REASONING_XHIGH" = "매우 높음";
 "TRANSLATION_REASONING_MAX" = "최대";
-
-// Completed app localization
 "EDIT" = "편집";
 "DOWNLOADING" = "다운로드 중";
 "PROCESSING_QUEUE" = "대기열 처리 중…";
@@ -896,8 +894,6 @@
 "DOWNLOAD_TRANSLATED" = "번역 포함 다운로드";
 "TRANSLATION_STATE_ON" = "켜짐";
 "TRANSLATION_STATE_OFF" = "꺼짐";
-
-// Translation errors
 "TRANSLATION_ERROR_CONFIGURATION" = "번역 설정이 올바르지 않습니다. 서버 URL, 모델 및 기타 설정을 확인하세요.";
 "TRANSLATION_ERROR_REQUEST" = "현재 텍스트, 이미지 또는 언어 설정으로 번역할 수 없습니다.";
 "TRANSLATION_ERROR_RESPONSE" = "번역 서버가 올바르지 않은 응답을 반환했습니다. 다시 시도하거나 모델 설정을 확인하세요.";

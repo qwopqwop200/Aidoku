@@ -16,7 +16,7 @@ Per variant (fit and threshold on train only, threshold = min over page/size/chu
   stab   full fits on asm830 vs det830 (and vs a simulated shift: asm830 jittered once, seed 4242) with the same
          variant: threshold move and decision agreement on all asm830 lines (830 pages)
 """
-import argparse, collections, json, sys, time
+import argparse, json, sys, time
 from pathlib import Path
 import numpy as np
 

@@ -39,7 +39,6 @@ struct ReaderTranslationSettingsView: View {
         .onChange(of: settings.sourceLanguage) { _ in connectionTest.reset() }
         .onChange(of: settings.targetLanguage) { _ in connectionTest.reset() }
         .onChange(of: apiKey) { _ in connectionTest.reset() }
-        // Save the key when the field loses focus.
         .onChange(of: keyFocused) { focused in
             guard !focused else { return }
             let typed = !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

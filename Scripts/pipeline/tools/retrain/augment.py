@@ -11,7 +11,7 @@ GT box in line thicknesses, in reading order (along start, along end, cross star
 lines). A jittered box is box + scale * (a - b) / sqrt(2) * thickness for two draws a, b of the same orientation: the
 difference of two errors keeps the measured spread and edge correlations without knowing the line's own error.
 """
-import collections, json, math, os, pickle
+import json, math, os, pickle
 from pathlib import Path
 
 import numpy as np
@@ -43,25 +43,6 @@ def available(names=None):
         p = Path(n) if os.path.isabs(n) else run_path(n)
         if Path(f'{p}_train').is_dir():
             out.append(str(p))
-    return out
-
-
-def gt_lines():
-    """{page: [GT line box x0,y0,x1,y1]} (individual_premerge_bbox, canonical), cached per GT file version."""
-    st = os.stat(ws.GT)
-    key = (str(ws.GT), st.st_size, st.st_mtime_ns)
-    cache = ws.data('retrain', 'augment', 'gt_lines.pkl')
-    if cache.exists():
-        c = pickle.load(open(cache, 'rb'))
-        if c['key'] == key:
-            return c['lines']
-    out = collections.defaultdict(list)
-    for r in json.load(open(ws.GT))['records']:
-        if r['scope'] == 'individual_premerge_bbox' and r.get('status') == 'canonical':
-            xs = [p['x'] for p in r['label']['polygon']]; ys = [p['y'] for p in r['label']['polygon']]
-            out[r['page_id']].append((min(xs), min(ys), max(xs), max(ys)))
-    out = dict(out)
-    pickle.dump(dict(key=key, lines=out), open(cache, 'wb'))
     return out
 
 
@@ -105,7 +86,7 @@ def residuals(prefix, field=None, splits=('train',)):
     cache = ws.data('retrain', 'augment', f'res-{tag}.pkl')
     if cache.exists():
         return pickle.load(open(cache, 'rb'))
-    gt = gt_lines()
+    gt = ws.gt_lines()
     out = {'v': [], 'h': []}
     for split in splits:
         d = Path(f'{prefix}_{split}') / 'stages'

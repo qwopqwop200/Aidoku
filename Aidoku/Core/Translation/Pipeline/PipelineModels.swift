@@ -12,13 +12,9 @@ struct PipelinePageRaster: Sendable {
     var rgba: [UInt8]
 
     enum Failure: Error { case invalidImage, tooLarge }
+}
 
-    init(width: Int, height: Int, rgba: [UInt8]) {
-        self.width = width
-        self.height = height
-        self.rgba = rgba
-    }
-
+extension PipelinePageRaster {
     init(_ image: CGImage) throws {
         let width = image.width, height = image.height
         guard width > 0, height > 0, width <= 16_384, height <= 16_384 else { throw Failure.tooLarge }

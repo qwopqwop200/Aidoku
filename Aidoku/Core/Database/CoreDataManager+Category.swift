@@ -143,6 +143,7 @@ extension CoreDataManager {
         request.sortDescriptors = [NSSortDescriptor(key: "sort", ascending: false)]
         request.fetchLimit = 1
         let lastCategoryIndex = try context.fetch(request).first?.sort ?? -1
+
         let nextSort: Int16
         if lastCategoryIndex == Int16.max {
             // Restored ranks may sit at Int16.max; renumber this group in order.

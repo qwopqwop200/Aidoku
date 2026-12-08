@@ -71,19 +71,12 @@ actor ReaderTranslationService {
             let id = UUID()
             let task = Task { try await self.translateMetadataText(regions: regions, settings: settings, priority: priority) }
             metadataTasks[id] = task
-            do {
-                let result = try await withTaskCancellationHandler {
-                    try await task.value
-                } onCancel: { task.cancel() }
-                metadataTasks.removeValue(forKey: id)
-                try Task.checkCancellation()
-                return result
-            } catch {
-                metadataTasks.removeValue(forKey: id)
-                try Task.checkCancellation()
-                // Only reader preemption retries; other failures are thrown.
-                guard task.isCancelled, generation != metadataGeneration else { throw error }
-            }
+            let result = await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
+            metadataTasks.removeValue(forKey: id)
+            try Task.checkCancellation()
+            // Only reader preemption retries; other failures are thrown.
+            if case .failure = result, task.isCancelled, generation != metadataGeneration { continue }
+            return try result.get()
         }
     }
 

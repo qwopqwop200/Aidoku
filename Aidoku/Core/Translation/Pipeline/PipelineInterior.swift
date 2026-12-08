@@ -13,8 +13,6 @@ enum PipelineInterior {
 
     /// Gray distance from the paper level that marks a cell as ink or art.
     static let inkDistance = 64
-    /// Paper levels in this open range (tone, mid-gray art) are not treated as paper.
-    static let midGray = 96...160
     /// Growth reach per side, in source line thicknesses (vertical 3 on the S1 balloon floor 0.4:
     /// compare.py +9, 2.5-3 a plateau; 3.5 -5, 5 neutral).
     static var horizontalReach: CGFloat { PipelineTuning.current.interiorHorizontalReach }
@@ -50,13 +48,8 @@ enum PipelineInterior {
         guard let raster, raster.width > 2, raster.height > 2, raster.pixels.count == raster.width * raster.height,
               pageSize.width >= 1, pageSize.height >= 1 else { return blocks }
         let sx = CGFloat(raster.width) / pageSize.width, sy = CGFloat(raster.height) / pageSize.height
-        func cells(_ rect: CGRect) -> Box? {
-            guard !rect.isNull, rect.width > 0, rect.height > 0,
-                  [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy({ $0.isFinite && abs($0) < 1e9 }) else { return nil }
-            let x0 = max(0, Int((rect.minX * sx).rounded(.down))), x1 = min(raster.width, Int((rect.maxX * sx).rounded(.up)))
-            let y0 = max(0, Int((rect.minY * sy).rounded(.down))), y1 = min(raster.height, Int((rect.maxY * sy).rounded(.up)))
-            return x0 < x1 && y0 < y1 ? (x0, y0, x1, y1) : nil
-        }
+        let grid = PipelineLearnedInterior.Grid(raster: raster, sx: sx, sy: sy)
+        func cells(_ rect: CGRect) -> Box? { grid.cells(rect) }
         // Cells of every non-background block, computed once (each block's growth avoids all the others).
         let textCells = blocks.map { $0.role != .background ? cells($0.bounds) : nil }
         return blocks.enumerated().map { index, block in
@@ -66,11 +59,9 @@ enum PipelineInterior {
             var candidates: [CGRect] = []
             var spans: PipelineRowSpans?
             let others = blocks.indices.filter { $0 != index }.compactMap { textCells[$0] }
-            if let (interior, rows) = grow(block, start: start, raster: raster, cells: cells,
+            if let (interior, rows) = grow(block, start: start, grid: grid,
                                            bounds: block.panel, avoid: avoided(block, layout: layout), others: others) {
-                candidates.append(CGRect(x: CGFloat(interior.x0) / sx, y: CGFloat(interior.y0) / sy,
-                                         width: CGFloat(interior.x1 - interior.x0) / sx,
-                                         height: CGFloat(interior.y1 - interior.y0) / sy))
+                candidates.append(grid.rect(interior))
                 if let rows {
                     spans = PipelineRowSpans(top: CGFloat(rows.first) / sy, step: 1 / sy, centre: (CGFloat(rows.centre) + 0.5) / sx,
                                        halfWidths: rows.halves.map { CGFloat($0) / sx })
@@ -112,9 +103,10 @@ enum PipelineInterior {
         return layout.filter { $0.kind == .balloon && $0.score >= PipelineLayoutRegion.balloonFloor && !$0.bounds.contains(centre) }.map(\.bounds)
     }
 
-    private static func grow(_ block: PipelineBlock, start: Box, raster: PipelineGrayRaster, cells: (CGRect) -> Box?,
+    private static func grow(_ block: PipelineBlock, start: Box, grid: PipelineLearnedInterior.Grid,
                              bounds: CGRect?, avoid: [CGRect], others: [Box]) -> (Box, Rows?)? {
-        let width = raster.width, height = raster.height
+        let raster = grid.raster, width = raster.width, height = raster.height
+        func cells(_ rect: CGRect) -> Box? { grid.cells(rect) }
         let thickness = block.lines.map { block.vertical ? $0.bounds.width : $0.bounds.height }.sorted()
         let em = thickness.isEmpty ? 0 : thickness[thickness.count / 2]
         guard em > 0, let unit = cells(CGRect(x: 0, y: 0, width: em, height: em)) else { return nil }
@@ -136,27 +128,15 @@ enum PipelineInterior {
             if o.x0 >= start.x1 { base.x1 = min(base.x1, o.x0) } else if o.x1 <= start.x0 { base.x0 = max(base.x0, o.x1) }
             else if o.y0 >= start.y1 { base.y1 = min(base.y1, o.y0) } else if o.y1 <= start.y0 { base.y0 = max(base.y0, o.y1) }
         }
-        // Paper level: the most common 16-level band of the block's box (dense columns can be half ink).
-        var bands = [Int](repeating: 0, count: 16), sums = [Int](repeating: 0, count: 16)
-        for y in start.y0..<start.y1 {
-            for x in start.x0..<start.x1 {
-                let value = Int(raster.pixels[y * width + x])
-                bands[value >> 4] += 1
-                sums[value >> 4] += value
-            }
-        }
-        let band = bands.indices.max { bands[$0] < bands[$1] } ?? 15
-        let paper = bands[band] > 0 ? sums[band] / bands[band] : 255
-        // Tone or mid-gray art: no paper level, so no row spans (the box still grows).
-        let toned = bands[band] == 0 || (midGray.lowerBound < paper && paper < midGray.upperBound)
+        // Paper level of the block's box (dense columns can be half ink); tone or mid-gray art has none, so no
+        // row spans (the box still grows).
+        let (paper, toned) = PipelineLearnedInterior.paper(grid, start)
 
         let blocked = avoid.compactMap(cells)
 
         // Own lines (padded by a fifth of a line) are erased by S6, so they count as paper.
         let pad = max(2, Int((CGFloat(emX) * 0.2).rounded()))
-        let own = block.lines.compactMap { cells($0.bounds) }.map {
-            (x0: $0.x0 - pad, y0: $0.y0 - pad, x1: $0.x1 + pad, y1: $0.y1 + pad)
-        }
+        let own = PipelineLearnedInterior.ownBoxes(block, grid: grid, pad: pad)
         func slowDirty(_ x: Int, _ y: Int) -> Bool {
             if blocked.contains(where: { x >= $0.x0 && x < $0.x1 && y >= $0.y0 && y < $0.y1 }) { return true }
             guard abs(Int(raster.pixels[y * width + x]) - paper) > inkDistance else { return false }
@@ -678,7 +658,8 @@ enum PipelineLearnedInterior {
         return best
     }
 
-    /// Paper level of the text box: the mean of its most common 16-level band; toned for mid-gray paper.
+    /// Paper level of the text box: the mean of its most common 16-level band; toned for mid-gray paper
+    /// (levels in the open range 96...160, tone or mid-gray art).
     static func paper(_ grid: Grid, _ s: Box) -> (Int, Bool) {
         var bands = [Int](repeating: 0, count: 16), sums = [Int](repeating: 0, count: 16)
         for y in s.y0..<s.y1 { for x in s.x0..<s.x1 { let v = grid.gray(x, y); bands[v >> 4] += 1; sums[v >> 4] += v } }

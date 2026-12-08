@@ -48,23 +48,22 @@ extension TitleTranslationKind {
         }
     }
 
-    /// `isEnabled` from the one saved key, without loading every setting on the main thread.
-    var isSavedEnabled: Bool {
-        let keys: [Self: String] = [.manga: "mangaTitles", .chapter: "chapterTitles", .author: "authors",
-                                    .sourceLabel: "sourceLabels", .tag: "mangaTags", .description: "mangaDescriptions"]
-        return UserDefaults.standard.bool(forKey: ReaderTranslationSettings.keyPrefix + (keys[self] ?? ""))
-    }
-
-    func isEnabled(in settings: ReaderTranslationSettings) -> Bool {
+    /// The switch enabling this kind and its saved key (after `ReaderTranslationSettings.keyPrefix`).
+    var setting: (path: WritableKeyPath<ReaderTranslationSettings, Bool>, key: String) {
         switch self {
-        case .manga: settings.translateMangaTitles
-        case .chapter: settings.translateChapterTitles
-        case .author: settings.translateAuthors
-        case .sourceLabel: settings.translateSourceLabels
-        case .tag: settings.translateMangaTags
-        case .description: settings.translateMangaDescriptions
+        case .manga: (\.translateMangaTitles, "mangaTitles")
+        case .chapter: (\.translateChapterTitles, "chapterTitles")
+        case .author: (\.translateAuthors, "authors")
+        case .sourceLabel: (\.translateSourceLabels, "sourceLabels")
+        case .tag: (\.translateMangaTags, "mangaTags")
+        case .description: (\.translateMangaDescriptions, "mangaDescriptions")
         }
     }
+
+    /// `isEnabled` from the one saved key, without loading every setting on the main thread.
+    var isSavedEnabled: Bool { UserDefaults.standard.bool(forKey: ReaderTranslationSettings.keyPrefix + setting.key) }
+
+    func isEnabled(in settings: ReaderTranslationSettings) -> Bool { settings[keyPath: setting.path] }
 }
 
 enum TitleTranslation {

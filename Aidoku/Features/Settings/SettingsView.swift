@@ -140,22 +140,30 @@ extension SettingsView {
 extension SettingsView {
     func updateCategories() {
         let selected = AppSettings.library.defaultCategory.get()
-        categoryRefresh.request(operation: {
-            await CoreDataManager.shared.container.performBackgroundTask { context in
-                (
-                    CoreDataManager.shared.getCategoryTitles(context: context),
-                    CoreDataManager.shared.getCategoryTitles(excludeFilterGroups: false, context: context)
-                )
-            }
-        }, commit: { categoriesOnly, categoriesAndGroups in
-            self.categoriesOnly = categoriesOnly
-            self.categoriesAndGroups = categoriesAndGroups
-            self.categoriesLoaded = true
-            if let selected, AppSettings.library.defaultCategory.get() == selected,
-               !selected.isEmpty && selected != "none" && !categoriesOnly.contains(selected) {
-                AppSettings.library.defaultCategory.reset()
-            }
-        })
+        categoryRefresh.request(operation: fetchCategories) { applyCategories($0, selected: selected) }
+    }
+
+    func fetchCategories() async -> ([String], [String]) {
+        await CoreDataManager.shared.container.performBackgroundTask { context in
+            (
+                CoreDataManager.shared.getCategoryTitles(context: context),
+                CoreDataManager.shared.getCategoryTitles(excludeFilterGroups: false, context: context)
+            )
+        }
+    }
+
+    func applyCategories(_ titles: ([String], [String]), selected: String?) {
+        let (categoriesOnly, categoriesAndGroups) = titles
+        self.categoriesOnly = categoriesOnly
+        self.categoriesAndGroups = categoriesAndGroups
+        self.categoriesLoaded = true
+
+        if
+            let selected, AppSettings.library.defaultCategory.get() == selected,
+            !selected.isEmpty && selected != "none" && !categoriesOnly.contains(selected)
+        {
+            AppSettings.library.defaultCategory.reset()
+        }
     }
 
     func onSettingChange(_ key: String) {

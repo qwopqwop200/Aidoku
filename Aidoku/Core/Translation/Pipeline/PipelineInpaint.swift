@@ -105,36 +105,27 @@ final class PipelineAOTModel: @unchecked Sendable {
 
     /// The 3 output planes inside `window` (channel, row, column order), as `PipelineMemo` stores them.
     private func window(_ window: (x: Int, y: Int, width: Int, height: Int)) -> [Float16] {
-        let strides = output.strides.map(\.intValue)
-        let values = UnsafePointer(output.dataPointer.assumingMemoryBound(to: Float16.self))
-        var out: [Float16] = []
-        out.reserveCapacity(3 * window.width * window.height)
-        for channel in 0..<3 {
-            for row in window.y..<(window.y + window.height) {
-                let base = channel * strides[1] + row * strides[2]
-                for column in window.x..<(window.x + window.width) { out.append(values[base + column * strides[3]]) }
-            }
-        }
-        return out
+        let values = output.dataPointer.assumingMemoryBound(to: Float16.self)
+        return offsets(window).map { values[$0] }
     }
 
     /// Writes a stored `window` back into the output backing (false: wrong size).
     private func setWindow(_ window: (x: Int, y: Int, width: Int, height: Int), _ stored: [Float16]) -> Bool {
         guard stored.count == 3 * window.width * window.height, window.x >= 0, window.y >= 0,
               window.x + window.width <= Self.side, window.y + window.height <= Self.side else { return false }
-        let strides = output.strides.map(\.intValue)
         let values = output.dataPointer.assumingMemoryBound(to: Float16.self)
-        var index = 0
-        for channel in 0..<3 {
-            for row in window.y..<(window.y + window.height) {
-                let base = channel * strides[1] + row * strides[2]
-                for column in window.x..<(window.x + window.width) {
-                    values[base + column * strides[3]] = stored[index]
-                    index += 1
-                }
+        for (index, offset) in offsets(window).enumerated() { values[offset] = stored[index] }
+        return true
+    }
+
+    /// Output element offsets of `window`, in stored order.
+    private func offsets(_ window: (x: Int, y: Int, width: Int, height: Int)) -> [Int] {
+        let strides = output.strides.map(\.intValue)
+        return (0..<3).flatMap { channel in
+            (window.y..<(window.y + window.height)).flatMap { row in
+                (window.x..<(window.x + window.width)).map { channel * strides[1] + row * strides[2] + $0 * strides[3] }
             }
         }
-        return true
     }
 
     /// A page rect (x0, y0, x1, y1; exclusive) drawn at `origin` of the model canvas at `size`.

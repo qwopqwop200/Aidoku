@@ -52,6 +52,7 @@ actor BackupManager {
 
     @discardableResult
     func save(backup: Backup, url: URL? = nil) -> Bool {
+        Self.directory.createDirectory()
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         do {
@@ -59,7 +60,6 @@ actor BackupManager {
             if let url {
                 target = url
             } else {
-                try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
                 let dateFormatter = DateFormatter()
                 dateFormatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
                 target = Self.directory.appendingPathComponent("aidoku_\(dateFormatter.string(from: backup.date))_\(UUID().uuidString).aib")
@@ -95,6 +95,7 @@ actor BackupManager {
     }
 
     func importBackup(from url: URL) -> Bool {
+        Self.directory.createDirectory()
         var targetLocation = Self.directory.appendingPathComponent(url.lastPathComponent)
         while targetLocation.exists {
             targetLocation = targetLocation.deletingLastPathComponent().appendingPathComponent(
@@ -108,7 +109,6 @@ actor BackupManager {
             }
         }
         do {
-            try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
             let stagingDirectory = try FileManager.default.url(
                 for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: Self.directory, create: true
             )

@@ -51,9 +51,7 @@ final class TranslationImageSupport: @unchecked Sendable {
               let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
         let error = root["error"] as? [String: Any] ?? root
         let code = (error["code"] as? String ?? "").lowercased()
-        if ["image_input_not_supported", "unsupported_image_input", "vision_not_supported"].contains(code) {
-            return true
-        }
+        if ["image_input_not_supported", "unsupported_image_input", "vision_not_supported"].contains(code) { return true }
         let message = ((error["message"] as? String) ?? (root["error"] as? String) ?? "").lowercased()
         let parameter = (error["param"] as? String ?? "").lowercased()
         // A malformed/oversized image does not establish model capability.

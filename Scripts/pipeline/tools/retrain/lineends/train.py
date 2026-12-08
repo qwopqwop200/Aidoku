@@ -76,16 +76,11 @@ CUT = EXT + GATE
 
 
 # ---------------------------------------------------------------- data
-def folds():
-    return {p['page_id']: p['split'] if p['split'] in ('dev', 'test') else f"f{p['fold']}"
-            for p in json.load(open(ws.MANIFEST))['pages']}
-
-
 def load(prefix, lines_mode, jitter=None, train_only=False):
     """Rows of one run. jitter = (scale, copy): every line box moved by augment.Jitter (the run's own S3-vs-GT
     residuals of front.recognized, seed fixed per page and copy); train_only: train pages only."""
-    prefix = Path(prefix); FOLD = folds()
-    G = LF.gt_lines(ws.GT, ws.data('retrain', 'lineends', 'gt_lines.pkl'))
+    prefix = Path(prefix); FOLD = ws.folds()
+    G = ws.gt_lines()
     tag = f'.j{jitter[0]:g}k{jitter[1]}' if jitter else ''
     cache = ws.data('retrain', 'lineends', f'{prefix.parent.name}-{prefix.name}.{lines_mode}.v{LF.VERSION}{tag}', 'x')
     cache.parent.mkdir(parents=True, exist_ok=True)
@@ -366,7 +361,7 @@ def main():
         save(R, reg, clf, a.out or (ws.REPO / 'Aidoku/Resources/Translation'))
 
     if a.eval:
-        print(f'| model | split | ends | regMAE (T) | under | over (T) | over>1T | pxMiss | fires |')
+        print('| model | split | ends | regMAE (T) | under | over (T) | over>1T | pxMiss | fires |')
         print('|---|---|---|---|---|---|---|---|---|')
         def preds(rm, cm, m):
             off = rm.predict(R['X'][m]) if rm is not None else forest_logit(read_forests(ws.WEIGHTS)[1][REG_SLOT][1], R['X'][m])

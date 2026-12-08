@@ -498,8 +498,7 @@ extension ReaderTranslationCoordinator {
         guard splitsWidePages, imageSize.height > 0, imageSize.width / imageSize.height > 1 else {
             return [ReaderTranslationSplitGeometry.unit]
         }
-        let left = CGRect(x: 0, y: 0, width: 0.5, height: 1)
-        let right = CGRect(x: 0.5, y: 0, width: 0.5, height: 1)
+        let (left, right) = (ReaderTranslationSplitGeometry.left, ReaderTranslationSplitGeometry.right)
         return direction == .rightToLeft ? [right, left] : [left, right]
     }
 

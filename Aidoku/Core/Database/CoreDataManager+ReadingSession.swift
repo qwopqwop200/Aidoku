@@ -31,7 +31,7 @@ extension CoreDataManager {
         session.history = history
     }
 
-    // Get the longest and current run of consecutive reading days.
+    // get longest and current count of consecutive days with reading sessions
     private func streakLengths(for days: [Date], calendar: Calendar, today: Date) -> (current: Int, longest: Int) {
         // need at least two days to constitute a streak
         guard days.count >= 2 else { return (0, 0) }
@@ -75,7 +75,7 @@ extension CoreDataManager {
         var hoursYear: Int = 0
     }
 
-    // Count reading days, pages, series, and hours from the same session rows.
+    // get page, series, and hour read counts (total, current month, and current year)
     func getBasicStats(context: NSManagedObjectContext) -> BasicStats {
         let fetchRequest = NSFetchRequest<NSDictionary>(entityName: "ReadingSession")
         fetchRequest.resultType = .dictionaryResultType

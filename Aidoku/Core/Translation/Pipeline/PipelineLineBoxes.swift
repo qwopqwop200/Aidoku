@@ -57,13 +57,7 @@ enum PipelineLineBoxes {
     static let featureCount = 65
 
     static let shared: (model: Model, classes: [Set<UInt32>])? = {
-        var urls = [Bundle.main.url(forResource: "PipelineLineBoxes", withExtension: "json")].compactMap { $0 }
-        if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
-            urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/PipelineLineBoxes.json"))
-        }
-        guard let model = urls.lazy.compactMap({ try? Data(contentsOf: $0) })
-            .compactMap({ try? JSONDecoder().decode(Model.self, from: $0) }).first,
-            model.constants.thresholds.count == 2 else { return nil }
+        guard let model: Model = PipelineResource.decoded("PipelineLineBoxes"), model.constants.thresholds.count == 2 else { return nil }
         return (model, model.charClasses.map { Set($0.unicodeScalars.map(\.value)) })
     }()
 
@@ -310,18 +304,9 @@ enum PipelineLineBoxes {
             var f = general
             f.reserveCapacity(featureCount)
             for k in 0..<4 { f.append(side == k ? 1 : 0) }
-            let cls: Int
-            if side < 2 {
-                cls = count == 0 ? -1 : charClass(side == 0 ? scalars[0] : scalars[count - 1], classes: classes)
-            } else {
-                cls = -2
-            }
+            let cls = side >= 2 ? -2 : count == 0 ? -1 : charClass(side == 0 ? scalars[0] : scalars[count - 1], classes: classes)
             for k in -1...9 { f.append(cls == k ? 1 : 0) }
-            if let r = best?.box {
-                f.append([y0 - r.y0, r.y1 - y1, x0 - r.x0, r.x1 - x1][side] / th)
-            } else {
-                f.append(9)
-            }
+            f.append(best.map { r in [y0 - r.box.y0, r.box.y1 - y1, x0 - r.box.x0, r.box.x1 - x1][side] / th } ?? 9)
             f += [gaps[side], [y0, ph - y1, x0, pw - x1][side] / th, reach[side], Double(fragments)]
             for k in 0..<2 {
                 if side < 2 {

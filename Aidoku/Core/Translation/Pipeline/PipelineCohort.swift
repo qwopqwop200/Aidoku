@@ -21,13 +21,9 @@ enum PipelineCohort {
     /// Vertical members shrink for a horizontal member's fit to no less than this share of their smallest fit.
     static let verticalGuard: CGFloat = 0.95
 
+    /// Snapped source px and fit cap per block; member indices of each family (>= 2 members).
     struct Plan {
-        /// Snapped source px per block.
-        var sources: [CGFloat]
-        /// Fit cap per block.
-        var caps: [CGFloat]
-        /// Member indices of each family (>= 2 members).
-        var cohorts: [[Int]]
+        var sources: [CGFloat], caps: [CGFloat], cohorts: [[Int]]
     }
 
     static func plan(_ blocks: [PipelineBlock], sources raw: [CGFloat], capRatio: (PipelineBlock) -> CGFloat, floor: CGFloat) -> Plan {
@@ -54,8 +50,7 @@ enum PipelineCohort {
         return Plan(sources: sources, caps: caps, cohorts: cohorts)
     }
 
-    /// Consecutive runs of `members` (sorted by value) whose values stay within `ratio`
-    /// of the run's first value.
+    /// Consecutive runs of `members` (sorted by value) whose values stay within `ratio` of the run's first value.
     static func chains(_ members: [Int], values: [CGFloat], ratio: CGFloat) -> [[Int]] {
         var result: [[Int]] = []
         for index in members {
@@ -83,8 +78,8 @@ enum PipelineCohort {
         return max(low, min(lowVertical * verticalGuard, zip(fits, vertical).filter(\.1).map(\.0).min() ?? .infinity))
     }
 
-    /// The family's common size (quarter pixels): the largest cap step every member's fit
-    /// reaches, ignoring members below the last step; nil when none reaches it.
+    /// The family's common size (quarter pixels): the largest cap step every member's fit reaches, ignoring members below
+    /// the last step; nil when none reaches it.
     static func familySize(cap: CGFloat, fits: [CGFloat], vertical: [Bool] = [], share: Double = 1) -> CGFloat? {
         let sizes = steps.map { ((cap * $0) * 4).rounded(.down) / 4 }.filter { $0 >= min(cap, minimumPixels) }
         let vertical = vertical.count == fits.count ? vertical : fits.map { _ in false }

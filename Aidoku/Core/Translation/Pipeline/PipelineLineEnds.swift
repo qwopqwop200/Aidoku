@@ -191,15 +191,7 @@ struct PipelineLineEndClassifier: Decodable, Sendable {
         return total >= threshold
     }
 
-    static let shared: PipelineLineEndClassifier? = {
-        var urls = [Bundle.main.url(forResource: "PipelineLineEnds", withExtension: "json")].compactMap { $0 }
-        if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
-            urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/PipelineLineEnds.json"))
-        }
-        return urls.lazy.compactMap { try? Data(contentsOf: $0) }
-            .compactMap { try? JSONDecoder().decode(PipelineLineEndClassifier.self, from: $0) }
-            .first { $0.features == featureCount }
-    }()
+    static let shared: PipelineLineEndClassifier? = PipelineResource.decoded("PipelineLineEnds") { $0.features == featureCount }
 
     /// 38 profile bins + 7 geometry/region features (`PipelineLineEnds.offsets`).
     static let featureCount = 45

@@ -174,9 +174,8 @@ final class DictionaryOverlayButton: UIButton {
             if character.isNewline { continue }
             let sourceHit = sourceHits[sourceIndex]
             sourceIndex += 1
-            let nextIndex = displayText.index(after: characterIndex)
 
-            let charRange = NSRange(characterIndex..<nextIndex, in: displayText)
+            let charRange = NSRange(characterIndex...characterIndex, in: displayText)
             let glyphRange = layoutManager.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
             var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: container)
             if rect.isNull || rect.isEmpty { continue }

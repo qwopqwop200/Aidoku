@@ -78,13 +78,9 @@ def fold_of(p):
     return p['split'] if p['split'] in ('dev', 'test') else 'f%d' % p['fold']
 
 
+@ws.gt_cache('outline.pkl')
 def gt_items():
-    """{page: [GT source_appearance paragraph]}, cached per GT file version."""
-    st = os.stat(ws.GT); key = f'{ws.GT}:{st.st_size}:{st.st_mtime_ns}'
-    cache = ws.data('retrain', 'outline', 'gt_items.pkl')
-    if cache.exists():
-        c = pickle.load(open(cache, 'rb'))
-        if c.get('key') == key: return c['items']
+    """{page: [GT source_appearance paragraph]}."""
     out = {}
     for r in json.load(open(ws.GT))['records']:
         if r.get('scope') != 'source_appearance': continue
@@ -95,7 +91,6 @@ def gt_items():
         out.setdefault(l['page'], []).append(dict(
             id=l['itemID'], lines=polys, outline=bool(o.get('present')), stroke=o.get('rgb') if o.get('present') else None,
             width=o.get('widthPx') or 0, wrange=o.get('widthRangePx'), bg=bg.get('rgb')))
-    pickle.dump(dict(key=key, items=out), open(cache, 'wb'))
     return out
 
 

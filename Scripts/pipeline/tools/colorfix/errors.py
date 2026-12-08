@@ -3,10 +3,9 @@ usage: errors.py RUN_PREFIX [--list]"""
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools dir
-from workspace import WORKSPACE, GT, data  # noqa: E402
-import json, os, collections, pickle
+from workspace import WORKSPACE, GT, gt_cache  # noqa: E402
+import json, os, collections
 ROOT = str(WORKSPACE)
-CACHE = str(data('colorfix', 'gt.pkl'))
 
 
 def lab(c):
@@ -25,8 +24,8 @@ def de(a, b):
     return sum((u - v) ** 2 for u, v in zip(lab(a), lab(b))) ** 0.5
 
 
+@gt_cache('colorfix.pkl')
 def gt():
-    if os.path.exists(CACHE): return pickle.load(open(CACHE, 'rb'))
     g = json.load(open(GT))
     out = collections.defaultdict(list)
     for r in g['records']:
@@ -39,7 +38,6 @@ def gt():
             mode=l['fill']['mode'], outline=bool(o.get('present')), stroke=o.get('rgb') if o.get('present') else None,
             width=o.get('widthPx') or 0, bg=bg.get('rgb'), bgmode=bg.get('mode'), font=l.get('fontPixels'),
             split=r['links'].get('evaluation_split_evidence', {}).get('split')))
-    pickle.dump(dict(out), open(CACHE, 'wb'))
     return dict(out)
 
 

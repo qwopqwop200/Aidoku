@@ -52,6 +52,12 @@ enum PipelineMain {
 
     static func log(_ text: String) { FileHandle.standardError.write(Data((text + "\n").utf8)) }
 
+    /// `file` from `models` (AIDOKU_PIPELINE_MODELS) when it is there, else from the repository.
+    static func modelFile(_ file: String, root: URL, models: URL?) -> URL {
+        if let override = models?.appendingPathComponent(file), FileManager.default.fileExists(atPath: override.path) { return override }
+        return root.appendingPathComponent("Aidoku/Resources/Translation").appendingPathComponent(file)
+    }
+
     /// Compiles the pipeline models into a private bundle (cached by package path/size/mtime). Files found in
     /// `models` (AIDOKU_PIPELINE_MODELS) replace the repository's, in a bundle of their own.
     static func prepareBundle(root: URL, cache: URL, models: URL? = nil) throws -> Bundle {
@@ -61,13 +67,7 @@ enum PipelineMain {
         let plist: [String: Any] = ["CFBundleIdentifier": "app.aidoku.ImageTranslationPipelineModels", "CFBundlePackageType": "BNDL"]
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             .write(to: bundle.appendingPathComponent("Contents/Info.plist"))
-        let repository = root.appendingPathComponent("Aidoku/Resources/Translation")
-        func resource(_ file: String) -> URL {
-            if let override = models?.appendingPathComponent(file), FileManager.default.fileExists(atPath: override.path) {
-                return override
-            }
-            return repository.appendingPathComponent(file)
-        }
+        func resource(_ file: String) -> URL { modelFile(file, root: root, models: models) }
         for name in [PipelineModels.detectorResourceName, PipelineRecognitionEngine.modelResourceName,
                      PipelineRFDETRModel.resourceName, PipelineAOTModel.resourceName, PipelineMaskNet.resourceName] {
             let package = resource(name + ".mlpackage")
@@ -221,14 +221,7 @@ enum PipelineMain {
         }
 
         if let memoRoot = shell["AIDOKU_PIPELINE_MEMO"], !memoRoot.isEmpty {
-            let repository = root.appendingPathComponent("Aidoku/Resources/Translation")
-            func package(_ name: String) -> URL {
-                let file = name + ".mlpackage"
-                if let override = modelOverride?.appendingPathComponent(file), FileManager.default.fileExists(atPath: override.path) {
-                    return override
-                }
-                return repository.appendingPathComponent(file)
-            }
+            func package(_ name: String) -> URL { modelFile(name + ".mlpackage", root: root, models: modelOverride) }
             let store = try PipelineHostMemo(root: URL(fileURLWithPath: memoRoot), packages: [
                 .layout: package(PipelineRFDETRModel.resourceName), .detect: package(PipelineModels.detectorResourceName),
                 .recognize: package(PipelineRecognitionEngine.modelResourceName), .mask: package(PipelineMaskNet.resourceName),

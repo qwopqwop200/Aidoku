@@ -60,15 +60,6 @@ def avoided(b, layout, P):
             and not (r['box'][0] <= cx < r['box'][2] and r['box'][1] <= cy < r['box'][3])]
 
 
-def enclosing_balloon(bounds, layout, P):
-    a = area(bounds)
-    if a <= 0:
-        return None
-    c = [r['box'] for r in layout if r['kind'] == 'balloon' and r['score'] >= P['balloon_floor']
-         and inter(r['box'], bounds) and overlap(r['box'], bounds) >= a / 2]
-    return min(c, key=area) if c else None
-
-
 def apply(blocks, raster, W, H, layout, P=DEFAULT):
     C = Ctx(raster, W, H)
     text = [C.cells(b['bounds']) if b['role'] != 'background' else None for b in blocks]

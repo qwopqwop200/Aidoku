@@ -144,9 +144,7 @@ struct RemoteTranslationRequest: Codable, Hashable, Sendable {
     var samplingSeed = 0
 
     var imageJPEG: Data? = nil {
-        didSet {
-            imageDigestMemo = imageJPEG == nil ? nil : TranslationImageDigestMemo()
-        }
+        didSet { imageDigestMemo = imageJPEG == nil ? nil : TranslationImageDigestMemo() }
     }
     private var imageDigestMemo: TranslationImageDigestMemo?
     var imageDigest: String? {
@@ -200,7 +198,6 @@ struct RemoteTranslationRequest: Codable, Hashable, Sendable {
         }
         try validateLanguage(sourceLanguage, field: "source language", permitsAuto: true)
         try validateLanguage(targetLanguage, field: "target language", permitsAuto: false)
-
         guard !segments.isEmpty, segments.count <= Self.maximumSegments else {
             throw RemoteTranslationError.invalidRequest("translation batch must contain 1...\(Self.maximumSegments) segments")
         }
@@ -261,9 +258,7 @@ struct RemoteTranslationRequest: Codable, Hashable, Sendable {
               !value.isEmpty, value.utf8.count <= 35,
               value.unicodeScalars.allSatisfy({ isASCIIAlphaNumeric($0) || $0 == "-" }),
               permitsAuto || value.caseInsensitiveCompare("auto") != .orderedSame
-        else {
-            throw RemoteTranslationError.invalidRequest("\(field) is invalid")
-        }
+        else { throw RemoteTranslationError.invalidRequest("\(field) is invalid") }
     }
 }
 
@@ -303,9 +298,7 @@ struct RemoteTranslationConfiguration: Hashable, Sendable {
                 value.utf8.count <= maximumBytes &&
                 !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         }
-        guard !model.isEmpty else {
-            throw RemoteTranslationError.missingModel
-        }
+        guard !model.isEmpty else { throw RemoteTranslationError.missingModel }
         guard isTrimmedPlainText(model, maximumBytes: 256) else {
             throw RemoteTranslationError.invalidConfiguration("model is invalid")
         }
@@ -325,7 +318,6 @@ struct RemoteTranslationConfiguration: Hashable, Sendable {
         guard provider == .custom || !allowsInsecureLocalhostForDevelopment else {
             throw RemoteTranslationError.invalidConfiguration("the OpenAI provider cannot enable insecure development transport")
         }
-
         let endpoint = try TranslationEndpointPolicy.endpoint(for: self)
         guard provider != .openAI || (endpoint.scheme == "https" && endpoint.host?.lowercased() == "api.openai.com") else {
             throw RemoteTranslationError.invalidConfiguration("the OpenAI provider endpoint is fixed to api.openai.com")
@@ -426,7 +418,6 @@ struct CanonicalRemoteTranslationRequest: Sendable {
               result.translations.count == expectedCanonicalIDs.count else {
             throw RemoteTranslationError.invalidResponse("canonical translation result count does not match the caller request")
         }
-
         var translationsByCanonicalID: [String: RemoteTranslatedSegment] = [:]
         for translation in result.translations {
             guard expectedCanonicalIDs.contains(translation.id), translationsByCanonicalID[translation.id] == nil else {
@@ -434,7 +425,6 @@ struct CanonicalRemoteTranslationRequest: Sendable {
             }
             translationsByCanonicalID[translation.id] = translation
         }
-
         let restored = try expectedCanonicalIDs.enumerated().map { index, canonicalID in
             guard let translation = translationsByCanonicalID[canonicalID] else {
                 throw RemoteTranslationError.invalidResponse("canonical translation result omitted a segment")
@@ -443,13 +433,9 @@ struct CanonicalRemoteTranslationRequest: Sendable {
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw RemoteTranslationError.invalidResponse("restored translation text is blank")
             }
-            return RemoteTranslatedSegment(
-                id: callerSegmentIDs[index], text: text, isSFX: translation.isSFX, textRole: translation.textRole
-            )
+            return RemoteTranslatedSegment(id: callerSegmentIDs[index], text: text, isSFX: translation.isSFX, textRole: translation.textRole)
         }
-        return RemoteTranslationBatchResult(
-            translations: restored, source: result.source, providerRequestID: result.providerRequestID
-        )
+        return RemoteTranslationBatchResult(translations: restored, source: result.source, providerRequestID: result.providerRequestID)
     }
 }
 

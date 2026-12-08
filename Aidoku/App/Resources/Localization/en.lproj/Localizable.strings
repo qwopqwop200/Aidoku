@@ -934,8 +934,6 @@
 "DOWNLOAD_TRANSLATED" = "Download with Translation";
 "TRANSLATION_STATE_ON" = "On";
 "TRANSLATION_STATE_OFF" = "Off";
-
-// Localized OCR and translation errors
 "TRANSLATION_ERROR_CONFIGURATION" = "The translation settings are invalid. Check the server URL, model, and other settings.";
 "TRANSLATION_ERROR_REQUEST" = "The text, image, or language settings could not be used for translation.";
 "TRANSLATION_ERROR_RESPONSE" = "The translation server returned an invalid response. Try again or check the model settings.";

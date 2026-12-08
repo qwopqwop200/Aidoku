@@ -93,13 +93,8 @@ struct ReaderTranslationSettings: Equatable, Sendable {
             translatePages = showsTranslation || defaults.bool(forKey: Self.keyPrefix + "background")
             if !translatePages { showsTranslation = true }
         }
-        translateMangaTitles = defaults.bool(forKey: Self.keyPrefix + "mangaTitles")
-        translateChapterTitles = defaults.bool(forKey: Self.keyPrefix + "chapterTitles")
-        translateAuthors = defaults.bool(forKey: Self.keyPrefix + "authors")
+        for (path, key) in TitleTranslationKind.allCases.map(\.setting) { self[keyPath: path] = defaults.bool(forKey: Self.keyPrefix + key) }
         translateLargeFilterOptions = defaults.bool(forKey: Self.keyPrefix + "largeFilterOptions")
-        translateSourceLabels = defaults.bool(forKey: Self.keyPrefix + "sourceLabels")
-        translateMangaTags = defaults.bool(forKey: Self.keyPrefix + "mangaTags")
-        translateMangaDescriptions = defaults.bool(forKey: Self.keyPrefix + "mangaDescriptions")
         if let data = defaults.data(forKey: Self.keyPrefix + "custom"),
            let value = try? JSONDecoder().decode(ReaderCustomTranslationSettings.self, from: data) { custom = value }
         targetLanguage = defaults.string(forKey: Self.keyPrefix + "targetLanguage") ?? targetLanguage
@@ -231,13 +226,8 @@ struct ReaderTranslationSettings: Equatable, Sendable {
         Self.retiredKeys.forEach(defaults.removeObject(forKey:))
         defaults.set(showsTranslation, forKey: Self.keyPrefix + "automatic")
         defaults.set(translatePages, forKey: Self.keyPrefix + "pages")
-        defaults.set(translateMangaTitles, forKey: Self.keyPrefix + "mangaTitles")
-        defaults.set(translateChapterTitles, forKey: Self.keyPrefix + "chapterTitles")
-        defaults.set(translateAuthors, forKey: Self.keyPrefix + "authors")
+        for (path, key) in TitleTranslationKind.allCases.map(\.setting) { defaults.set(self[keyPath: path], forKey: Self.keyPrefix + key) }
         defaults.set(translateLargeFilterOptions, forKey: Self.keyPrefix + "largeFilterOptions")
-        defaults.set(translateSourceLabels, forKey: Self.keyPrefix + "sourceLabels")
-        defaults.set(translateMangaTags, forKey: Self.keyPrefix + "mangaTags")
-        defaults.set(translateMangaDescriptions, forKey: Self.keyPrefix + "mangaDescriptions")
         defaults.set(customData, forKey: Self.keyPrefix + "custom")
         defaults.set(maximumConcurrentRequests, forKey: Self.keyPrefix + "concurrency")
         defaults.set(targetLanguage, forKey: Self.keyPrefix + "targetLanguage")

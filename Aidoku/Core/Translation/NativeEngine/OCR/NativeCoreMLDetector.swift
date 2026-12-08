@@ -92,26 +92,11 @@ final class NativeCoreMLDetector: @unchecked Sendable {
 
     init(bundle: Bundle = .main) { self.bundle = bundle }
 
-    /// DB-decoded boxes (polygon and score) for one page.
+    /// DB-decoded boxes (polygon and score) for one page, from `image` or from caller-owned
+    /// pixels (the pipeline shares one frame with recognition).
     func detectGeometry(
-        image: CGImage,
+        image: CGImage? = nil, frame providedFrame: NativeOCRRGBAFrame? = nil,
         configuration: NativeCoreMLDBPostprocessConfiguration = .manga
-    ) async throws -> [NativeCoreMLDetectionBox] {
-        try await detect(providedFrame: nil, image: image, configuration: configuration)
-    }
-
-    /// Geometry-only detection from caller-owned pixels (the pipeline shares one frame with recognition).
-    func detectGeometry(
-        frame: NativeOCRRGBAFrame,
-        configuration: NativeCoreMLDBPostprocessConfiguration = .manga
-    ) async throws -> [NativeCoreMLDetectionBox] {
-        try await detect(providedFrame: frame, image: nil, configuration: configuration)
-    }
-
-    private func detect(
-        providedFrame: NativeOCRRGBAFrame?,
-        image: CGImage?,
-        configuration: NativeCoreMLDBPostprocessConfiguration
     ) async throws -> [NativeCoreMLDetectionBox] {
         let issued = lock.withLock {
             generation &+= 1
@@ -203,8 +188,7 @@ final class NativeCoreMLDetector: @unchecked Sendable {
 @available(iOS 18.0, *)
 struct NativeCoreMLDetectionPreparedArray: @unchecked Sendable {
     let input: MLMultiArray
-    let resizedWidth: Int
-    let resizedHeight: Int
+    let resizedWidth, resizedHeight: Int
 }
 
 @available(iOS 18.0, *)
@@ -282,27 +266,15 @@ enum NativeCoreMLDetectionPreprocessor {
               frame.width > 0, frame.height > 0, frame.bytesPerRow >= frame.width * 4,
               frame.bytes.count >= (frame.height - 1) * frame.bytesPerRow + frame.width * 4
         else { throw NativeCoreMLDetectorError.modelInputCreationFailed }
-        for index in 0..<width {
-            let (x0, x1, _) = sourceXs[index]
-            guard x0 >= 0, x1 >= 0, x0 < frame.width, x1 < frame.width else {
-                throw NativeCoreMLDetectorError.modelInputCreationFailed
-            }
-        }
-        for index in 0..<height {
-            let (y0, y1, _) = sourceYs[index]
-            guard y0 >= 0, y1 >= 0, y0 < frame.height, y1 < frame.height else {
-                throw NativeCoreMLDetectorError.modelInputCreationFailed
-            }
-        }
+        guard sourceXs.prefix(width).allSatisfy({ $0.0 >= 0 && $0.1 >= 0 && $0.0 < frame.width && $0.1 < frame.width }),
+              sourceYs.prefix(height).allSatisfy({ $0.0 >= 0 && $0.1 >= 0 && $0.0 < frame.height && $0.1 < frame.height })
+        else { throw NativeCoreMLDetectorError.modelInputCreationFailed }
         let plane = canvasWidth * canvasHeight
         let coversCanvas = width == canvasWidth && height == canvasHeight
-        let mean0 = channelMean[0], mean1 = channelMean[1], mean2 = channelMean[2]
-        let deviation0 = channelStandardDeviation[0], deviation1 = channelStandardDeviation[1]
-        let deviation2 = channelStandardDeviation[2]
         let bytesPerRow = frame.bytesPerRow
         // RGBA lane order: lane 2 (blue) uses channel 0's statistics; alpha is unused.
-        let laneMean = SIMD4<Float>(mean2, mean1, mean0, 0)
-        let laneDeviation = SIMD4<Float>(deviation2, deviation1, deviation0, 1)
+        let laneMean = SIMD4<Float>(channelMean[2], channelMean[1], channelMean[0], 0)
+        let laneDeviation = SIMD4<Float>(channelStandardDeviation[2], channelStandardDeviation[1], channelStandardDeviation[0], 1)
         let leftOffsets = sourceXs.prefix(width).map { $0.0 * 4 }
         let rightOffsets = sourceXs.prefix(width).map { $0.1 * 4 }
         let xWeights = sourceXs.prefix(width).map { $0.2 }
@@ -382,18 +354,16 @@ enum NativeCoreMLDetectionPreprocessor {
     }
 
     private struct ResizeCoordinateKey: Hashable {
-        let sourceLength: Int
-        let targetLength: Int
-        let vertical: Bool
-        let resizesOtherAxis: Bool
+        let sourceLength, targetLength: Int
+        let vertical, resizesOtherAxis: Bool
     }
 
     /// Consecutive pages usually share sizes, so a tiny LRU reuses the (pure) ramps.
-    private static let resizeCoordinateCacheCapacity = 8
     private static let resizeCoordinateCache = ResizeCoordinateCache()
 
     private final class ResizeCoordinateCache: @unchecked Sendable {
         private let lock = NSLock()
+        private let capacity = 8
         private var entries: [(key: ResizeCoordinateKey, value: [(Int, Int, Float)])] = []
 
         func value(for key: ResizeCoordinateKey) -> [(Int, Int, Float)]? {
@@ -404,7 +374,7 @@ enum NativeCoreMLDetectionPreprocessor {
             return entry.value
         }
 
-        func store(_ value: [(Int, Int, Float)], for key: ResizeCoordinateKey, capacity: Int) {
+        func store(_ value: [(Int, Int, Float)], for key: ResizeCoordinateKey) {
             lock.lock(); defer { lock.unlock() }
             entries.removeAll { $0.key == key }
             entries.append((key, value))
@@ -421,16 +391,11 @@ enum NativeCoreMLDetectionPreprocessor {
         let key = ResizeCoordinateKey(sourceLength: sourceLength, targetLength: targetLength,
                                       vertical: vertical, resizesOtherAxis: resizesOtherAxis)
         if let cached = resizeCoordinateCache.value(for: key) { return cached }
-        let computed = await computeResizeCoordinates(
-            sourceLength: sourceLength, targetLength: targetLength, vertical: vertical, resizesOtherAxis: resizesOtherAxis)
-        resizeCoordinateCache.store(computed, for: key, capacity: resizeCoordinateCacheCapacity)
-        return computed
-    }
-
-    private static func computeResizeCoordinates(
-        sourceLength: Int, targetLength: Int, vertical: Bool, resizesOtherAxis: Bool
-    ) async -> [(Int, Int, Float)] {
-        if sourceLength == targetLength { return (0..<targetLength).map { ($0, $0, 0) } }
+        if sourceLength == targetLength {
+            let identity = (0..<targetLength).map { ($0, $0, Float(0)) }
+            resizeCoordinateCache.store(identity, for: key)
+            return identity
+        }
         let positions = (0..<sourceLength).map(Float.init)
         let parity = (0..<sourceLength).map { Float($0 % 2) }
         let scalars = vertical
@@ -444,12 +409,14 @@ enum NativeCoreMLDetectionPreprocessor {
                          method: .bilinear(alignCorners: false))
         }
         let values = await coordinates.shapedArray(of: Float.self).scalars
-        return (0..<targetLength).map { index in
+        let computed = (0..<targetLength).map { index in
             let offset = vertical ? index * orthogonalSize : index
             let lower = min(sourceLength - 1, max(0, Int(values[offset])))
             let weight = values[targetLength * orthogonalSize + offset]
             return (lower, min(lower + 1, sourceLength - 1), lower.isMultiple(of: 2) ? weight : 1 - weight)
         }
+        resizeCoordinateCache.store(computed, for: key)
+        return computed
     }
 }
 

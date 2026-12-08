@@ -99,7 +99,8 @@ class DownloadCache {
         rootDirectory.subdirectories[sourceKey]?.subdirectories[manga.mangaKey.directoryName] = Self.scanManga(url)
     }
 
-    // add chapter to directory cache; callers check `isSafe(chapter:)` off the main actor first
+    // add chapter to directory cache
+    // callers check `isSafe(chapter:)` off the main actor first
     func add(chapter: ChapterIdentifier) {
         loadIfNeeded(chapter.mangaIdentifier)
         if !loaded { touchedManga.insert(directory(for: chapter.mangaIdentifier).path) }

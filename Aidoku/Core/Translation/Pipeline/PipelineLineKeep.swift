@@ -15,14 +15,7 @@ struct PipelineLineKeep: Decodable, Sendable {
     let right: [Int]
     let value: [Double]
 
-    static let shared: PipelineLineKeep? = {
-        var urls = [Bundle.main.url(forResource: "PipelineLineKeep", withExtension: "json")].compactMap { $0 }
-        if let root = ProcessInfo.processInfo.environment["AIDOKU_PIPELINE_ROOT"] {
-            urls.append(URL(fileURLWithPath: root).appendingPathComponent("Aidoku/Resources/Translation/PipelineLineKeep.json"))
-        }
-        return urls.lazy.compactMap { try? Data(contentsOf: $0) }
-            .compactMap { try? JSONDecoder().decode(PipelineLineKeep.self, from: $0) }.first
-    }()
+    static let shared: PipelineLineKeep? = PipelineResource.decoded("PipelineLineKeep")
 
     func probability(_ x: [Double]) -> Double {
         var z = 0.0

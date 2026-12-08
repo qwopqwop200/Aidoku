@@ -3,22 +3,10 @@ usage: score.py RUN_PREFIX (dirs PREFIX_dev, PREFIX_train[, PREFIX_test])"""
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools dir
-from workspace import GT, data  # noqa: E402
-import json, os, collections, pickle
+from workspace import gt_lines as gt  # noqa: E402
+import json, os, collections
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'colorfix'))
 from sim import FOLD
-CACHE = str(data('lineasm', 'gt_lines.pkl'))
-
-
-def gt():
-    if os.path.exists(CACHE): return pickle.load(open(CACHE, 'rb'))
-    g = json.load(open(GT))
-    G = collections.defaultdict(list)
-    for r in g['records']:
-        if r['scope'] == 'individual_premerge_bbox' and r.get('status') == 'canonical':
-            p = r['label']['polygon']; xs = [q['x'] for q in p]; ys = [q['y'] for q in p]
-            G[r['page_id']].append((min(xs), min(ys), max(xs), max(ys)))
-    pickle.dump(dict(G), open(CACHE, 'wb')); return dict(G)
 
 
 def inside(a, b):  # share of box a inside box b

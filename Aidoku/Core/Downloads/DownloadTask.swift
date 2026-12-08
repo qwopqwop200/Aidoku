@@ -129,8 +129,7 @@ actor DownloadTask: Identifiable {
         let generation = controlGeneration
         let previousWorker = worker
         previousWorker?.cancel()
-        warmedPages?.task.cancel()
-        warmedPages = nil
+        warmedPages?.task.cancel(); warmedPages = nil
         running = false
         let cancellation = Task {
             await previousWorker?.value

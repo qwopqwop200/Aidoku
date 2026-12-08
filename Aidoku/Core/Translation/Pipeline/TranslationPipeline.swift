@@ -182,42 +182,35 @@ enum TranslationPipeline {
         var unrefined = savedFront?.unrefined
         if let saved = savedFront?.classified, savedFront?.blocks != nil {
             classified = saved
-        } else if savedFront != nil {
+        } else {
             // An S4 rerun refines the saved pre-refine lines with the current model (older checkpoints without
             // them keep their saved lines).
-            if let unrefined {
+            if savedFront != nil, let unrefined {
                 let fragments = savedFront?.detected ?? [], gray = front.gray
                 read = await timings.record(Stage.refine) {
                     PipelineLineBoxes.refine(unrefined, fragments: fragments, layout: layout, gray: gray, pageSize: pageSize)
                 }
-            }
-            classified = await timings.record(Stage.group) {
-                let grouped = PipelineGrouping.group(read, layout: layout, pageSize: pageSize, raster: front.gray,
-                                               direction: page.readingDirection)
-                return PipelineGrouping.mergeColumns(PipelineRoleFilter.classify(grouped, layout: layout), raster: front.gray,
-                                                     pageSize: pageSize, layout: layout, direction: page.readingDirection)
-            }
-        } else {
-            let lines = await timings.record(Stage.assemble) { PipelineLineAssembly.assemble(front.lines, layout: layout) }
+            } else if savedFront == nil {
+                let lines = await timings.record(Stage.assemble) { PipelineLineAssembly.assemble(front.lines, layout: layout) }
 
-            // S3
-            do {
-                read = try await timings.record(Stage.recognize) {
-                    if let frame = front.frame {
-                        return try await PipelineRecognition.recognize(frame: frame, lines: lines, engine: models.recognition,
-                                                                 rank: hooks.recognitionRank)
+                // S3
+                do {
+                    read = try await timings.record(Stage.recognize) {
+                        if let frame = front.frame {
+                            return try await PipelineRecognition.recognize(frame: frame, lines: lines, engine: models.recognition,
+                                                                           rank: hooks.recognitionRank)
+                        }
+                        return try await PipelineRecognition.recognize(page, lines: lines, engine: models.recognition,
+                                                                       rank: hooks.recognitionRank)
                     }
-                    return try await PipelineRecognition.recognize(page, lines: lines, engine: models.recognition,
-                                                             rank: hooks.recognitionRank)
-                }
-                read = PipelineLineKeep.filter(read, layout: layout, pageSize: pageSize)
-                let kept = read, fragments = front.lines, gray = front.gray
-                unrefined = kept
-                read = await timings.record(Stage.refine) {
-                    PipelineLineBoxes.refine(kept, fragments: fragments, layout: layout, gray: gray, pageSize: pageSize)
-                }
-            } catch { failures.append("s3: \(error)") }
-
+                    read = PipelineLineKeep.filter(read, layout: layout, pageSize: pageSize)
+                    let kept = read, fragments = front.lines, gray = front.gray
+                    unrefined = kept
+                    read = await timings.record(Stage.refine) {
+                        PipelineLineBoxes.refine(kept, fragments: fragments, layout: layout, gray: gray, pageSize: pageSize)
+                    }
+                } catch { failures.append("s3: \(error)") }
+            }
             // S4
             classified = await timings.record(Stage.group) {
                 let grouped = PipelineGrouping.group(read, layout: layout, pageSize: pageSize, raster: front.gray,

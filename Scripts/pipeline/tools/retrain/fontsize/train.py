@@ -210,20 +210,11 @@ def ink_extent(gray, poly, vertical):
 def _box(poly): xs = [p[0] for p in poly]; ys = [p[1] for p in poly]; return (min(xs), min(ys), max(xs), max(ys))
 
 
-def _iou(a, b):
-    w = max(0, min(a[2], b[2]) - max(a[0], b[0])); h = max(0, min(a[3], b[3]) - max(a[1], b[1]))
-    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - w * h
-    return w * h / u if u > 0 else 0
-
-
 def _letters(t): return sum(1 for c in t if not c.isspace())
 
 
+@workspace.gt_cache('fontsize.pkl')
 def load_gt():
-    st = os.stat(workspace.GT); cache = workspace.data(*SCRATCH, 'gt.pkl'); key = (str(workspace.GT), st.st_size, st.st_mtime)
-    if cache.exists():
-        d = pickle.load(open(cache, 'rb'))
-        if d['key'] == key: return d['gt']
     lines, paras, mbox, sizes, part = (collections.defaultdict(dict), collections.defaultdict(list), {},
                                        collections.defaultdict(list), {})
     for r in json.load(open(workspace.GT))['records']:
@@ -241,9 +232,7 @@ def load_gt():
         elif s == 'exact_source_font_size_partition':
             for k, c in enumerate(r['label']['classes']):
                 for m in c['memberIDs']: part[(pid, m)] = k
-    gt = dict(lines=dict(lines), paras=dict(paras), mbox=mbox, sizes=dict(sizes), part=part)
-    pickle.dump(dict(key=key, gt=gt), open(cache, 'wb'))
-    return gt
+    return dict(lines=dict(lines), paras=dict(paras), mbox=mbox, sizes=dict(sizes), part=part)
 
 
 def _match(pid, rec, gt):
@@ -255,7 +244,7 @@ def _match(pid, rec, gt):
         if not ms: continue
         for m in ms: line_para[m] = eid
         mb = gt['mbox'].get((pid, eid)) or _box([p for m in ms for p in gt['lines'][pid][m]])
-        cand = [(_iou(mb, s['box']), k) for k, s in enumerate(gt['sizes'].get(pid, []))]
+        cand = [(workspace.iou(mb, s['box']), k) for k, s in enumerate(gt['sizes'].get(pid, []))]
         size = None
         if cand:
             v, k = max(cand)
@@ -270,8 +259,8 @@ def _match(pid, rec, gt):
         votes = collections.Counter()
         for l in b['lines']:
             (lx, ly), (lw, lh) = l['bounds']; lb = (lx, ly, lx + lw, ly + lh)
-            g = max(gl, key=lambda g: _iou(lb, gl[g]), default=None)
-            if g is not None and _iou(lb, gl[g]) >= 0.3 and g in line_para: votes[line_para[g]] += max(1, _letters(l['text']))
+            g = max(gl, key=lambda g: workspace.iou(lb, gl[g]), default=None)
+            if g is not None and workspace.iou(lb, gl[g]) >= 0.3 and g in line_para: votes[line_para[g]] += max(1, _letters(l['text']))
         para = None
         if votes:
             e, v = votes.most_common(1)[0]

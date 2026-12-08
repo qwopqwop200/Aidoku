@@ -103,9 +103,8 @@ struct DictionaryTests {
     }
 }
 
-private final class OversizedDictionaryProtocol: URLProtocol {
+private final class OversizedDictionaryProtocol: StubURLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "dictionary-operation.invalid" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url else { return }
         let headers = url.query == "declared=true" ? ["Content-Length": "65"] : [:]
@@ -114,5 +113,4 @@ private final class OversizedDictionaryProtocol: URLProtocol {
         client?.urlProtocol(self, didLoad: Data(repeating: 65, count: 65))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
 }

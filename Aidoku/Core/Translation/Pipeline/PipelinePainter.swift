@@ -19,12 +19,6 @@ enum PipelinePainter {
             }
             canvas.release()
         }
-        return paintCopy(background: background, blocks: blocks, placed: placed, space: space)
-    }
-
-    private static func paintCopy(background: CGImage, blocks: [PipelineBlock], placed: [PipelinePlacedText],
-                                  space: CGColorSpace) -> CGImage {
-        let width = background.width, height = background.height
         guard let context = bitmap(nil, width: width, height: height, bytesPerRow: 0, space: space) else { return background }
         if !copyPixels(of: background, into: context) {
             context.draw(background, in: CGRect(x: 0, y: 0, width: width, height: height))
@@ -65,8 +59,7 @@ enum PipelinePainter {
             fonts[key] = font
             // Sampled before any text is drawn, so every job reads the restored background.
             let samples = sampledColours(context, under: item.frame)
-            let paint = legible(block: block, fontPixels: item.fontPixels, background: sampledBackground(context, under: item.frame),
-                                samples: samples, house: house)
+            let paint = legible(block: block, fontPixels: item.fontPixels, background: median(samples), samples: samples, house: house)
             return Job(item: item, block: block, font: font, clip: item.bounds.insetBy(dx: -paint.reach, dy: -paint.reach).intersection(page),
                        paint: paint)
         }
@@ -194,11 +187,8 @@ enum PipelinePainter {
     static let outlineScale: CGFloat = 1.5
 
     static func luminance(_ rgb: PipelineRGB) -> CGFloat {
-        func linear(_ value: UInt8) -> CGFloat {
-            let c = CGFloat(value) / 255
-            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+        let linear = PipelineStyleEstimator.linearTable
+        return CGFloat(0.2126 * linear[Int(rgb.r)] + 0.7152 * linear[Int(rgb.g)] + 0.0722 * linear[Int(rgb.b)])
     }
 
     static func contrast(_ a: PipelineRGB, _ b: PipelineRGB) -> CGFloat {
@@ -246,8 +236,7 @@ enum PipelinePainter {
             // Large text takes it from any low sample: a halo at its size stays visible (page 0200).
             let least = fontPixels >= largeHalo ? 1 : mixedShare * CGFloat(samples.count)
             guard !samples.isEmpty, !low.isEmpty, CGFloat(low.count) >= least else { return (fill, stroke, width) }
-            func median(_ values: [UInt8]) -> UInt8 { values.sorted()[values.count / 2] }
-            background = PipelineRGB(r: median(low.map(\.r)), g: median(low.map(\.g)), b: median(low.map(\.b)))
+            background = median(low)!
         }
         if let outline = block.style?.strokeColor, width > 0, contrast(outline, text) >= PipelineTuning.current.paintOutlineKeep {
             return (fill, stroke, width)
@@ -297,39 +286,37 @@ enum PipelinePainter {
             }
             return placed.compactMap { item in
                 guard item.fontPixels.isFinite, item.fontPixels > 0, let block = byID[item.blockID] else { return nil }
-                let background = sampledBackground(context, under: item.frame)
-                let style = legibleStyle(block: block, fontPixels: item.fontPixels, background: background,
-                                         samples: sampledColours(context, under: item.frame), house: house)
+                let samples = sampledColours(context, under: item.frame), background = median(samples)
+                let style = legibleStyle(block: block, fontPixels: item.fontPixels, background: background, samples: samples, house: house)
                 return PipelinePaintRecord(blockID: item.blockID, fill: style.fill, stroke: style.stroke, strokeWidth: style.strokeWidth,
                                            background: background)
             }
         }
     }
 
-    /// Median colour of a 5 x 5 sample grid under `frame` in the (opaque, top-row-first) bitmap.
-    static func sampledBackground(_ context: CGContext, under frame: CGRect) -> PipelineRGB? {
-        let samples = sampledColours(context, under: frame)
+    /// Per-channel (upper) median of `samples`; nil when empty.
+    static func median(_ samples: [PipelineRGB]) -> PipelineRGB? {
         guard !samples.isEmpty else { return nil }
         func median(_ values: [UInt8]) -> UInt8 { values.sorted()[values.count / 2] }
         return PipelineRGB(r: median(samples.map(\.r)), g: median(samples.map(\.g)), b: median(samples.map(\.b)))
     }
 
-    /// The 5 x 5 sample grid under `frame`.
+    /// The 5 x 5 sample grid under `frame` in the (opaque, top-row-first) bitmap.
     static func sampledColours(_ context: CGContext, under frame: CGRect) -> [PipelineRGB] {
         guard let data = context.data, context.bitsPerPixel == 32, frame.width >= 1, frame.height >= 1,
               frame.minX.isFinite, frame.minY.isFinite else { return [] }
         let bytes = data.assumingMemoryBound(to: UInt8.self), stride = context.bytesPerRow
-        var r: [UInt8] = [], g: [UInt8] = [], b: [UInt8] = []
+        var samples: [PipelineRGB] = []
         for i in 0..<5 {
             for j in 0..<5 {
                 let x = Int(frame.minX + frame.width * (CGFloat(i) + 0.5) / 5)
                 let y = Int(frame.minY + frame.height * (CGFloat(j) + 0.5) / 5)
                 guard x >= 0, y >= 0, x < context.width, y < context.height else { continue }
                 let offset = y * stride + x * 4
-                r.append(bytes[offset]); g.append(bytes[offset + 1]); b.append(bytes[offset + 2])
+                samples.append(PipelineRGB(r: bytes[offset], g: bytes[offset + 1], b: bytes[offset + 2]))
             }
         }
-        return zip(zip(r, g), b).map { PipelineRGB(r: $0.0, g: $0.1, b: $1) }
+        return samples
     }
 
     /// Each context is used by exactly one concurrent iteration.
@@ -404,7 +391,6 @@ enum PipelinePainter {
     static func color(_ rgb: PipelineRGB) -> CGColor {
         CGColor(srgbRed: CGFloat(rgb.r) / 255, green: CGFloat(rgb.g) / 255, blue: CGFloat(rgb.b) / 255, alpha: 1)
     }
-
 
     /// Baseline origins (top-left page coordinates) and shaped lines: one per horizontal line, one
     /// per vertical character.

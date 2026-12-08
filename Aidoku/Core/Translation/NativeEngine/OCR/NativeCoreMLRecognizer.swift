@@ -46,18 +46,12 @@ enum NativeCoreMLRecognitionPreprocessor {
         let resizedWidth: Int
         let bucket: NativeCoreMLRecognitionBucket
         let rotatedCounterClockwise: Bool
-        let cropWidth: Int
-        let cropHeight: Int
-        let orientedWidth: Int
-        let orientedHeight: Int
+        let cropWidth, cropHeight, orientedWidth, orientedHeight: Int
         let homography: Homography
     }
 
     fileprivate struct Quad: Sendable {
-        let topLeft: CGPoint
-        let topRight: CGPoint
-        let bottomRight: CGPoint
-        let bottomLeft: CGPoint
+        let topLeft, topRight, bottomRight, bottomLeft: CGPoint
     }
 
     struct Homography: Sendable {
@@ -68,17 +62,12 @@ enum NativeCoreMLRecognitionPreprocessor {
     /// already be in reading order (TL, TR, BR, BL).
     static func plan(polygon: [CGPoint]) -> Plan? {
         guard let quad = makeQuad(polygon), let homography = makeHomography(quad) else { return nil }
-        let widthTop = distance(quad.topLeft, quad.topRight)
-        let widthBottom = distance(quad.bottomLeft, quad.bottomRight)
-        let heightLeft = distance(quad.topLeft, quad.bottomLeft)
-        let heightRight = distance(quad.topRight, quad.bottomRight)
-        let width = max(widthTop, widthBottom)
-        let height = max(heightLeft, heightRight)
+        let width = max(distance(quad.topLeft, quad.topRight), distance(quad.bottomLeft, quad.bottomRight))
+        let height = max(distance(quad.topLeft, quad.bottomLeft), distance(quad.topRight, quad.bottomRight))
         // Finite points can still overflow Int; reject before converting.
         guard width.isFinite, height.isFinite,
               width < Double(Int.max), height < Double(Int.max) else { return nil }
-        let cropWidth = max(1, Int(floor(width)))
-        let cropHeight = max(1, Int(floor(height)))
+        let cropWidth = max(1, Int(floor(width))), cropHeight = max(1, Int(floor(height)))
         guard cropWidth > 1, cropHeight > 1 else { return nil }
 
         // Decide the reading axis before flooring, which can turn a 1.49 aspect ratio into 1.5.
@@ -101,13 +90,10 @@ enum NativeCoreMLRecognitionPreprocessor {
         let targetWidth = plan.bucket.width
         let planeSize = targetHeight * targetWidth
         var values = [Float](repeating: 0, count: planeSize * 3)
-        let cropWidth = Double(plan.cropWidth)
-        let cropHeight = Double(plan.cropHeight)
-        let orientedWidth = Double(plan.orientedWidth)
-        let orientedHeight = Double(plan.orientedHeight)
+        let cropWidth = Double(plan.cropWidth), cropHeight = Double(plan.cropHeight)
+        let orientedWidth = Double(plan.orientedWidth), orientedHeight = Double(plan.orientedHeight)
         let resizedWidth = Double(plan.resizedWidth)
-        let sourceMaximumX = Double(frame.width - 1)
-        let sourceMaximumY = Double(frame.height - 1)
+        let sourceMaximumX = Double(frame.width - 1), sourceMaximumY = Double(frame.height - 1)
         let homography = plan.homography
         // With g == h == 0 the denominator is exactly 1, so skipping the division is bit-identical.
         let isAffine = homography.g == 0 && homography.h == 0
@@ -117,9 +103,15 @@ enum NativeCoreMLRecognitionPreprocessor {
             let orientedX = (Double(column) + 0.5) * orientedWidth / resizedWidth - 0.5
             return min(max(orientedX / (plan.rotatedCounterClockwise ? cropHeight : cropWidth), 0), 1)
         }
-
+        let rowCoordinates = (0..<targetHeight).map { row in
+            let orientedY = (Double(row) + 0.5) * orientedHeight / Double(targetHeight) - 0.5
+            return plan.rotatedCounterClockwise
+                ? min(max((Double(plan.cropWidth - 1) - orientedY) / cropWidth, 0), 1)
+                : min(max(orientedY / cropHeight, 0), 1)
+        }
         let axis = isAffine && homography.b == 0 && homography.d == 0
-            ? sampleAxisAligned(frame: frame, plan: plan, columns: columnCoordinates) : nil
+            ? sampleAxisAligned(frame: frame, homography: homography, rotated: plan.rotatedCounterClockwise,
+                                rows: rowCoordinates, columns: columnCoordinates) : nil
 
         // Exact scalar Paddle/OpenCV sampling; safe to run concurrently per region.
         values.withUnsafeMutableBufferPointer { destination in
@@ -136,10 +128,7 @@ enum NativeCoreMLRecognitionPreprocessor {
                     return
                 }
                 for row in 0..<targetHeight {
-                    let orientedY = (Double(row) + 0.5) * orientedHeight / Double(targetHeight) - 0.5
-                    let rowCoordinate = plan.rotatedCounterClockwise
-                        ? min(max((Double(plan.cropWidth - 1) - orientedY) / cropWidth, 0), 1)
-                        : min(max(orientedY / cropHeight, 0), 1)
+                    let rowCoordinate = rowCoordinates[row]
                     for column in 0..<plan.resizedWidth {
                         let xWeight, yWeight: Double
                         let topLeft, topRight, bottomLeft, bottomRight: Int
@@ -254,22 +243,14 @@ enum NativeCoreMLRecognitionPreprocessor {
     }
 
     private struct AxisSample {
-        let near: Int
-        let far: Int
+        let near, far: Int
         let weight: Double
     }
 
     /// Exact separable axis-aligned warp; other warps use the per-cell projection.
-    private static func sampleAxisAligned(frame: NativeOCRRGBAFrame, plan: Plan, columns: [Double]) -> (x: [AxisSample], y: [AxisSample])? {
-        let homography = plan.homography
-        let rotated = plan.rotatedCounterClockwise
-        let cropWidth = Double(plan.cropWidth)
-        let cropHeight = Double(plan.cropHeight)
-        let orientedHeight = Double(plan.orientedHeight)
-        let rows = (0..<targetHeight).map { row in
-            let y = (Double(row) + 0.5) * orientedHeight / Double(targetHeight) - 0.5
-            return rotated ? min(max((Double(plan.cropWidth - 1) - y) / cropWidth, 0), 1) : min(max(y / cropHeight, 0), 1)
-        }
+    private static func sampleAxisAligned(
+        frame: NativeOCRRGBAFrame, homography: Homography, rotated: Bool, rows: [Double], columns: [Double]
+    ) -> (x: [AxisSample], y: [AxisSample])? {
         func samples(_ coordinates: [Double], horizontal: Bool) -> [AxisSample]? {
             let maximum = horizontal ? frame.width - 1 : frame.height - 1
             let stride = horizontal ? 4 : frame.bytesPerRow
@@ -318,22 +299,13 @@ enum NativeCoreMLRecognitionPreprocessor {
     }
 
     private static func makeHomography(_ quad: Quad) -> Homography? {
-        let x0 = Double(quad.topLeft.x)
-        let y0 = Double(quad.topLeft.y)
-        let x1 = Double(quad.topRight.x)
-        let y1 = Double(quad.topRight.y)
-        let x2 = Double(quad.bottomRight.x)
-        let y2 = Double(quad.bottomRight.y)
-        let x3 = Double(quad.bottomLeft.x)
-        let y3 = Double(quad.bottomLeft.y)
-        let dx1 = x1 - x2
-        let dx2 = x3 - x2
-        let dx3 = x0 - x1 + x2 - x3
-        let dy1 = y1 - y2
-        let dy2 = y3 - y2
-        let dy3 = y0 - y1 + y2 - y3
-        let g: Double
-        let h: Double
+        let x0 = Double(quad.topLeft.x), y0 = Double(quad.topLeft.y)
+        let x1 = Double(quad.topRight.x), y1 = Double(quad.topRight.y)
+        let x2 = Double(quad.bottomRight.x), y2 = Double(quad.bottomRight.y)
+        let x3 = Double(quad.bottomLeft.x), y3 = Double(quad.bottomLeft.y)
+        let dx1 = x1 - x2, dx2 = x3 - x2, dx3 = x0 - x1 + x2 - x3
+        let dy1 = y1 - y2, dy2 = y3 - y2, dy3 = y0 - y1 + y2 - y3
+        let g: Double, h: Double
         if abs(dx3) < 0.000_000_1, abs(dy3) < 0.000_000_1 {
             g = 0
             h = 0
@@ -441,9 +413,10 @@ enum NativeCoreMLCTCDecoder {
             throw NativeCoreMLRecognizerError.unsupportedModelOutputType
         }
         let pointer = output.dataPointer.assumingMemoryBound(to: Float.self)
-        let rowStride = output.strides[0].intValue
-        let timeStride = output.strides[1].intValue
-        var collapse = Collapse()
+        let rowStride = output.strides[0].intValue, timeStride = output.strides[1].intValue
+        // First-emission confidence contract: later repeated scores never replace the acceptance signal.
+        var previousIndex = -1, text = "", confidenceSum = 0.0
+        var tokens: [NativeCoreMLCTCTokenObservation] = []
         for step in 0..<timeSteps {
             let rawIndex = pointer[step * timeStride]
             let score = pointer[rowStride + step * timeStride]
@@ -451,31 +424,15 @@ enum NativeCoreMLCTCDecoder {
                   rawIndex <= Float(dictionary.count), score >= 0, score <= 1.001 else {
                 throw NativeCoreMLRecognizerError.unsupportedModelOutputType
             }
-            collapse.append(index: Int(rawIndex), confidence: Double(score), dictionary: dictionary)
-        }
-        return collapse.result
-    }
-
-    /// First-emission confidence contract: later repeated scores never
-    /// replace the original acceptance signal.
-    private struct Collapse {
-        var previousIndex = -1
-        var text = ""
-        var confidenceSum = 0.0
-        var tokens: [NativeCoreMLCTCTokenObservation] = []
-
-        mutating func append(index: Int, confidence: Double, dictionary: [String]) {
+            let index = Int(rawIndex)
             if index > 0, index != previousIndex {
                 let token = dictionary[index - 1]
                 text += token
-                confidenceSum += confidence
-                tokens.append(.init(text: token, confidence: confidence))
+                confidenceSum += Double(score)
+                tokens.append(.init(text: token, confidence: Double(score)))
             }
             previousIndex = index
         }
-
-        var result: NativeCoreMLDecodedText {
-            .init(text: text, confidence: tokens.isEmpty ? 0 : confidenceSum / Double(tokens.count), tokenObservations: tokens)
-        }
+        return .init(text: text, confidence: tokens.isEmpty ? 0 : confidenceSum / Double(tokens.count), tokenObservations: tokens)
     }
 }

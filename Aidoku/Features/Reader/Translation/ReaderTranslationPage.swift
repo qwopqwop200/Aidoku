@@ -67,25 +67,6 @@ final class ReaderTranslationPage {
               let key = prepared.pipelineCacheKey else { return }
         displayLoadedPipeline(prepared.image, key: key, source: source, settings: prepared.settings)
     }
-
-    private func displaySnapshot(_ snapshot: UIImage, settings: ReaderTranslationSettings) {
-        guard let imageView else { return }
-        releaseOverlay()
-        let canvas = ReaderTranslationCachedPageView()
-        canvas.snapshotImage = snapshot
-        canvas.frame = imageView.bounds
-        canvas.contentMode = imageView.contentMode
-        canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        canvas.setPresentationHidden(!settings.overlay.visible)
-        canvas.accessibilityIdentifier = "reader.translation.cachedOverlay"
-        if imageView.bounds.width <= 0 || imageView.bounds.height <= 0 {
-            ReaderTranslationDiagnostics.record("bitmap_attached_before_layout", context: diagnosticContext)
-        }
-        cachedOverlay = canvas
-        imageView.insertSubview(canvas, at: 0)
-        ReaderTranslationDiagnostics.record("visible_bitmap_attached", count: Int(imageView.bounds.width),
-                                            code: Int(imageView.bounds.height), context: diagnosticContext)
-    }
 }
 
 // MARK: - Pipeline presentation
@@ -210,7 +191,23 @@ extension ReaderTranslationPage {
 
     private func displayPipeline(_ output: UIImage, source: UIImage, settings: ReaderTranslationSettings) {
         let identity = pipelineIdentity
-        displaySnapshot(output, settings: settings)
+        if let imageView {
+            releaseOverlay()
+            let canvas = ReaderTranslationCachedPageView()
+            canvas.snapshotImage = output
+            canvas.frame = imageView.bounds
+            canvas.contentMode = imageView.contentMode
+            canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            canvas.setPresentationHidden(!settings.overlay.visible)
+            canvas.accessibilityIdentifier = "reader.translation.cachedOverlay"
+            if imageView.bounds.width <= 0 || imageView.bounds.height <= 0 {
+                ReaderTranslationDiagnostics.record("bitmap_attached_before_layout", context: diagnosticContext)
+            }
+            cachedOverlay = canvas
+            imageView.insertSubview(canvas, at: 0)
+            ReaderTranslationDiagnostics.record("visible_bitmap_attached", count: Int(imageView.bounds.width),
+                                                code: Int(imageView.bounds.height), context: diagnosticContext)
+        }
         pipelineIdentity = identity
         pipelineSource = source
         isPresentingPipeline = true

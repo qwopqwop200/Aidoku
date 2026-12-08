@@ -265,7 +265,7 @@ actor ReaderTemporaryPageStore {
             // set 250mb limit per page
             let maxPageSize = 250 * 1024 * 1024
             guard entry.uncompressedSize <= maxPageSize else {
-                let size = ByteCountFormatter.string(fromByteCount: Int64(clamping: entry.uncompressedSize), countStyle: .file)
+                let size = ByteCountFormatter.string(fromByteCount: Int64(entry.uncompressedSize), countStyle: .file)
                 LogManager.logger.error("Skipping oversized archive entry: \(path) (\(size))")
                 return nil
             }

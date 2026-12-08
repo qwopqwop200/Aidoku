@@ -55,7 +55,7 @@ final class PipelineRFDETRModel: @unchecked Sendable {
 
     /// Synchronous inference; call through `executor`.
     func predict(_ raster: PipelinePageRaster) throws -> RawOutput {
-        let input = try self.input ?? Self.makeInput()
+        let input = try self.input ?? MLMultiArray(shape: [1, 3, NSNumber(value: Self.side), NSNumber(value: Self.side)], dataType: .float32)
         self.input = input
         Self.preprocess(raster, into: input)
         return try PipelineMemo.cached(.layout, key: { PipelineMemo.key { PipelineMemo.update(&$0, input) } },
@@ -202,10 +202,6 @@ final class PipelineRFDETRModel: @unchecked Sendable {
                 }
             }
         }
-    }
-
-    static func makeInput() throws -> MLMultiArray {
-        try MLMultiArray(shape: [1, 3, NSNumber(value: side), NSNumber(value: side)], dataType: .float32)
     }
 
     /// Fills a contiguous [1, 3, side, side] Float32 tensor.

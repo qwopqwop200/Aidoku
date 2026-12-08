@@ -321,7 +321,6 @@ actor TranslationService {
                 translations: cached.translations, source: cached.source, providerRequestID: nil
             )))
         }
-
         let waiterID = UUID()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -351,7 +350,6 @@ actor TranslationService {
             try await purgeTask.value
             return
         }
-
         purgeGeneration &+= 1
         let generation = purgeGeneration
         cancelAllRequests()
@@ -369,9 +367,7 @@ actor TranslationService {
     }
 
     private func finishPurge(generation: UInt64) {
-        if purgeGeneration == generation {
-            purgeTask = nil
-        }
+        if purgeGeneration == generation { purgeTask = nil }
     }
 
     private func cancelAllRequests() {
@@ -379,9 +375,7 @@ actor TranslationService {
         inFlight.removeAll(keepingCapacity: false)
         for request in requests {
             request.networkTask.cancel()
-            for continuation in request.waiters.values {
-                continuation.resume(throwing: CancellationError())
-            }
+            request.waiters.values.forEach { $0.resume(throwing: CancellationError()) }
         }
     }
 
@@ -400,7 +394,6 @@ actor TranslationService {
             inFlight[key] = existing
             return
         }
-
         let requestID = UUID()
         let priorities = TranslationRequestPrioritySet()
         priorities.set(priority, for: waiterID)
@@ -418,7 +411,6 @@ actor TranslationService {
         inFlight[key] = InFlightRequest(id: requestID, cacheStorageGeneration: cacheStorageGeneration,
                                         networkTask: networkTask, priorities: priorities, waiters: [waiterID: continuation])
     }
-
 
     private static func requestProvider(
         client: RemoteTranslating, request: RemoteTranslationRequest, configuration: RemoteTranslationConfiguration,
@@ -569,26 +561,17 @@ actor TranslationService {
         await cache.insert(result.translations, for: key, admittedStorageGeneration: request.cacheStorageGeneration)
         guard let completed = inFlight[key], completed.id == requestID else { return }
         inFlight.removeValue(forKey: key)
-        for continuation in completed.waiters.values {
-            continuation.resume(returning: result)
-        }
+        completed.waiters.values.forEach { $0.resume(returning: result) }
     }
 
     private func finish(key: TranslationCacheKey, requestID: UUID, error: Error) {
         guard let request = inFlight[key], request.id == requestID else { return }
         inFlight.removeValue(forKey: key)
-        for continuation in request.waiters.values {
-            continuation.resume(throwing: error)
-        }
+        request.waiters.values.forEach { $0.resume(throwing: error) }
     }
 }
 
 enum BoundedTranslationBatchExecutor {
-    private struct IndexedBatchResult: Sendable {
-        let index: Int
-        let result: RemoteTranslationBatchResult
-    }
-
     static let allowedMaximumConcurrentRequests = 64
 
     /// Runs a bounded request group concurrently in original order: cache hits first, then smaller
@@ -613,13 +596,13 @@ enum BoundedTranslationBatchExecutor {
             let rightBytes = TranslationPerformanceDiagnostics.sourceBytes(in: requests[right])
             return leftBytes != rightBytes ? leftBytes < rightBytes : left < right
         }
-        let results = try await withThrowingTaskGroup(of: IndexedBatchResult.self, returning: [RemoteTranslationBatchResult].self) { group in
+        let results = try await withThrowingTaskGroup(
+            of: (index: Int, result: RemoteTranslationBatchResult).self, returning: [RemoteTranslationBatchResult].self) { group in
             defer { group.cancelAll() }
             var nextSubmission = 0
             var active = 0
             var completedCount = cachedResults.compactMap { $0 }.count
             var orderedResults = cachedResults
-
             while true {
                 try Task.checkCancellation()
                 let limit = priority.isForeground ? concurrency
@@ -630,8 +613,7 @@ enum BoundedTranslationBatchExecutor {
                     active += 1
                     group.addTask {
                         try Task.checkCancellation()
-                        return try await IndexedBatchResult(
-                            index: index, result: service.translate(requests[index], configuration: configuration, priority: priority))
+                        return try await (index, service.translate(requests[index], configuration: configuration, priority: priority))
                     }
                 }
                 if completedCount == requests.count { break }
@@ -640,7 +622,6 @@ enum BoundedTranslationBatchExecutor {
                 completedCount += 1
                 orderedResults[completed.index] = completed.result
             }
-
             try Task.checkCancellation()
             return try orderedResults.enumerated().map { index, result in
                 guard let result else {

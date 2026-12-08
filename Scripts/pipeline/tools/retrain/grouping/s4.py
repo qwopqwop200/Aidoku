@@ -4,7 +4,7 @@ one RF text box joins, R2 horizontal CJK pitch veto, R4cf misoriented-row bridge
 (a run's front.recognized lines, GT line boxes and paragraphs from the unified GT).
 
 Ported from the grouping benchmark (cascade_abstain, featsel 7-feature mask) and stageopt/grouping2 (hyb)."""
-import glob, json, os, pickle, sys
+import glob, json, os, sys
 from pathlib import Path
 import numpy as np
 
@@ -278,14 +278,10 @@ def fronts(prefix, split):
         yield os.path.basename(f).split('.')[0], json.load(open(f))
 
 
+@workspace.gt_cache('grouping.pkl')
 def gt_pages():
     """{page: (GT line boxes {id: polygon}, GT paragraphs [[id...]])} from the unified GT (canonical records), and the
-    reviewed merge GT of merge_gt_eval.load_gt(); cached under workspace.data('retrain', 'grouping')."""
-    st = os.stat(workspace.GT); key = (str(workspace.GT), st.st_size, st.st_mtime)
-    path = workspace.data('retrain', 'grouping', 'gt.pkl')
-    if path.exists():
-        c = pickle.load(open(path, 'rb'))
-        if c['key'] == key: return c['bench'], c['merge']
+    reviewed merge GT of merge_gt_eval.load_gt()."""
     lines, groups = {}, {}
     for r in json.load(open(workspace.GT))['records']:
         if r.get('status') != 'canonical': continue
@@ -295,15 +291,7 @@ def gt_pages():
             groups.setdefault(r['page_id'], []).append(r['label']['sourceRegionIDs'])
     bench = {pid: (lines.get(pid, {}), g) for pid, g in groups.items()}
     import merge_gt_eval
-    merge = merge_gt_eval.load_gt()
-    pickle.dump(dict(key=key, bench=bench, merge=merge), open(path, 'wb'))
-    return bench, merge
-
-
-def _iou(a, b):
-    w = max(0, min(a[2], b[2]) - max(a[0], b[0])); h = max(0, min(a[3], b[3]) - max(a[1], b[1]))
-    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - w * h
-    return w * h / u if u > 0 else 0
+    return bench, merge_gt_eval.load_gt()
 
 
 def gt_input(det, gt_polys):
@@ -312,14 +300,14 @@ def gt_input(det, gt_polys):
     gt = []
     for gid, poly in gt_polys.items():
         xs = [p[0] for p in poly]; ys = [p[1] for p in poly]; b = [min(xs), min(ys), max(xs), max(ys)]
-        best = max(det, key=lambda d: _iou(b, d['box']), default=None)
-        m = best is not None and _iou(b, best['box']) >= 0.3
+        best = max(det, key=lambda d: workspace.iou(b, d['box']), default=None)
+        m = best is not None and workspace.iou(b, best['box']) >= 0.3
         gt.append(dict(id=gid, box=b, vertical=best['vertical'] if m else (b[3] - b[1]) > (b[2] - b[0]),
                        text=best['text'] if m else '', conf=best['conf'] if m else None))
     d2g = {}
     for d in det:
-        g = max(gt, key=lambda g: _iou(d['box'], g['box']), default=None)
-        if g is not None and _iou(d['box'], g['box']) >= 0.3: d2g[d['id']] = g['id']
+        g = max(gt, key=lambda g: workspace.iou(d['box'], g['box']), default=None)
+        if g is not None and workspace.iou(d['box'], g['box']) >= 0.3: d2g[d['id']] = g['id']
     return gt, d2g
 
 

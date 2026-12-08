@@ -36,6 +36,13 @@ struct PipelineStageTests {
                        sourceText: "", balloon: nil, role: role)
     }
 
+    private func fragment(_ text: String, confidence: Float, balloon: CGRect? = nil) -> PipelineBlock {
+        let line = PipelineLine(polygon: rect(0, 0, 40, 40), bounds: CGRect(x: 0, y: 0, width: 40, height: 40), vertical: true,
+                                detectionScore: 1, text: text, confidence: confidence)
+        return PipelineBlock(id: 0, lines: [line], bounds: line.bounds, polygon: [], vertical: true, readingOrder: 0,
+                             sourceText: text, balloon: balloon)
+    }
+
     // MARK: S1-S3 detection and grouping
 
     @Test func lineKeepFeaturesMatchThePythonReference() throws {
@@ -621,22 +628,9 @@ struct PipelineStageTests {
     }
 
     @Test func interiorGrowsByLegacyReachAndSkipsBackground() {
-        // 300x300 gray raster (page 1200x1200): white page, a black 4-cell outline box
-        // around x 100...200, y 60...240, a striped text column at x 140...160 inside it.
-        // Legacy exterior growth: other text, balloons, frames and the 8 x 4 line reach bound it;
+        // Legacy exterior growth (ringPage): other text, balloons, frames and the 8 x 4 line reach bound it;
         // past 3 x the source area an inked strip (the outline rows) stops it too.
-        let size = 300
-        var pixels = [UInt8](repeating: 255, count: size * size)
-        func fill(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ value: UInt8) {
-            for y in y0..<y1 { for x in x0..<x1 { pixels[y * size + x] = value } }
-        }
-        fill(96, 56, 204, 60, 0); fill(96, 240, 204, 244, 0); fill(96, 56, 100, 244, 0); fill(200, 56, 204, 244, 0)
-        for y in stride(from: 100, to: 200, by: 6) { fill(142, y, 158, y + 2, 0) }
-        let raster = PipelineGrayRaster(pixels: pixels, width: size, height: size)
-        let bounds = CGRect(x: 560, y: 400, width: 80, height: 400)
-        let line = PipelineLine(polygon: rect(560, 400, 80, 400), bounds: bounds, vertical: true, detectionScore: 1)
-        let block = PipelineBlock(id: 0, lines: [line], bounds: bounds, polygon: [], vertical: true, readingOrder: 0,
-                            sourceText: "あいうえお")
+        let (raster, block) = ringPage(), bounds = block.bounds, size = 300
         let interior = PipelineInterior.ruleApply([block], raster: raster, pageSize: CGSize(width: 1200, height: 1200))[0].balloon
         #expect(interior.map { $0.width > bounds.width * 1.5 } == true)
         #expect(interior.map { CGRect(x: 0, y: 236, width: 1200, height: 728).contains($0) } == true)
@@ -1012,41 +1006,29 @@ struct PipelineStageTests {
     }
 
     @Test func lowConfidenceFragmentsOutsideBalloonsKeepTheirSource() {
-        func block(_ text: String, confidence: Float, balloon: CGRect? = nil) -> PipelineBlock {
-            let line = PipelineLine(polygon: rect(0, 0, 40, 40), bounds: CGRect(x: 0, y: 0, width: 40, height: 40), vertical: true,
-                              detectionScore: 1, text: text, confidence: confidence)
-            return PipelineBlock(id: 0, lines: [line], bounds: line.bounds, polygon: [], vertical: true, readingOrder: 0,
-                           sourceText: text, balloon: balloon)
-        }
-        #expect(PipelineRoleFilter.isFragment(block("6", confidence: 0.4)))
-        #expect(!PipelineRoleFilter.isFragment(block("6", confidence: 0.8)))
-        #expect(!PipelineRoleFilter.isFragment(block("ン", confidence: 0.4, balloon: CGRect(x: 0, y: 0, width: 80, height: 80))))
-        #expect(!PipelineRoleFilter.isFragment(block("なにこれ本当", confidence: 0.4)))
-        #expect(PipelineRoleFilter.classify([block("6", confidence: 0.4)], layout: [])[0].role == .background)
+        #expect(PipelineRoleFilter.isFragment(fragment("6", confidence: 0.4)))
+        #expect(!PipelineRoleFilter.isFragment(fragment("6", confidence: 0.8)))
+        #expect(!PipelineRoleFilter.isFragment(fragment("ン", confidence: 0.4, balloon: CGRect(x: 0, y: 0, width: 80, height: 80))))
+        #expect(!PipelineRoleFilter.isFragment(fragment("なにこれ本当", confidence: 0.4)))
+        #expect(PipelineRoleFilter.classify([fragment("6", confidence: 0.4)], layout: [])[0].role == .background)
     }
 
     @Test func shortLatinAndKanaFragmentsOutsideBalloonsKeepTheirSource() {
-        func block(_ text: String, confidence: Float, balloon: CGRect? = nil) -> PipelineBlock {
-            let line = PipelineLine(polygon: rect(0, 0, 40, 40), bounds: CGRect(x: 0, y: 0, width: 40, height: 40), vertical: true,
-                              detectionScore: 1, text: text, confidence: confidence)
-            return PipelineBlock(id: 0, lines: [line], bounds: line.bounds, polygon: [], vertical: true, readingOrder: 0,
-                           sourceText: text, balloon: balloon)
-        }
         let inBalloon = CGRect(x: 0, y: 0, width: 80, height: 80)
         // Latin-only: below 0.9 mean confidence, outside balloons, at most four characters.
-        #expect(PipelineRoleFilter.isFragment(block("ABC", confidence: 0.85)))
-        #expect(!PipelineRoleFilter.isFragment(block("ABC", confidence: 0.95)))
-        #expect(!PipelineRoleFilter.isFragment(block("ABC", confidence: 0.85, balloon: inBalloon)))
-        #expect(!PipelineRoleFilter.isFragment(block("ABCDE", confidence: 0.85)))
+        #expect(PipelineRoleFilter.isFragment(fragment("ABC", confidence: 0.85)))
+        #expect(!PipelineRoleFilter.isFragment(fragment("ABC", confidence: 0.95)))
+        #expect(!PipelineRoleFilter.isFragment(fragment("ABC", confidence: 0.85, balloon: inBalloon)))
+        #expect(!PipelineRoleFilter.isFragment(fragment("ABCDE", confidence: 0.85)))
         // Kana-only, no kanji or punctuation, without RF text or balloon evidence.
-        #expect(PipelineRoleFilter.isFragment(block("ドド", confidence: 0.99)))
-        #expect(!PipelineRoleFilter.isFragment(block("ドド!", confidence: 0.99)))
-        #expect(!PipelineRoleFilter.isFragment(block("ドー", confidence: 0.99)))
-        #expect(!PipelineRoleFilter.isFragment(block("本ド", confidence: 0.99)))
+        #expect(PipelineRoleFilter.isFragment(fragment("ドド", confidence: 0.99)))
+        #expect(!PipelineRoleFilter.isFragment(fragment("ドド!", confidence: 0.99)))
+        #expect(!PipelineRoleFilter.isFragment(fragment("ドー", confidence: 0.99)))
+        #expect(!PipelineRoleFilter.isFragment(fragment("本ド", confidence: 0.99)))
         let text = PipelineLayoutRegion(kind: .text, bounds: CGRect(x: 0, y: 0, width: 40, height: 40), score: 0.9)
-        #expect(!PipelineRoleFilter.isFragment(block("ドド", confidence: 0.99), layout: [text]))
-        #expect(PipelineRoleFilter.classify([block("ドド", confidence: 0.99)], layout: [])[0].role == .background)
-        #expect(PipelineRoleFilter.classify([block("ドド", confidence: 0.99)], layout: [text])[0].role != .background)
+        #expect(!PipelineRoleFilter.isFragment(fragment("ドド", confidence: 0.99), layout: [text]))
+        #expect(PipelineRoleFilter.classify([fragment("ドド", confidence: 0.99)], layout: [])[0].role == .background)
+        #expect(PipelineRoleFilter.classify([fragment("ドド", confidence: 0.99)], layout: [text])[0].role != .background)
     }
 
     @Test func shortSFXInsideAnRFBalloonIsSpeech() {

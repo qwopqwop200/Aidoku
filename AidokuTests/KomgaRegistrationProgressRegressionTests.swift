@@ -30,7 +30,7 @@ final class KomgaRegistrationProgressRegressionTests: XCTestCase {
     }
 }
 
-private final class KomgaRegistrationReplay: URLProtocol {
+private final class KomgaRegistrationReplay: StubURLProtocol {
     final class Counts: @unchecked Sendable {
         private let lock = NSLock()
         private var puts = 0
@@ -42,7 +42,6 @@ private final class KomgaRegistrationReplay: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.host == "komga-registration-round2.invalid"
     }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url else { return }
         let path = url.pathComponents.filter { $0 != "/" }
@@ -73,5 +72,4 @@ private final class KomgaRegistrationReplay: URLProtocol {
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
 }

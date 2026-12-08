@@ -92,7 +92,7 @@ enum PipelineGrouping {
                                           vertical: usable[index].vertical)
             }
         let balloons = layout.filter { $0.kind == .balloon && $0.bounds.isFinite && !$0.bounds.isEmpty }
-        var blocks = groups.map { group -> PipelineBlock in
+        let blocks = groups.map { group -> PipelineBlock in
             let members = group.readingOrder.map { usable[$0] }
             let bounds = members.reduce(CGRect.null) { $0.union(polygonBounds($1.polygon)) }
             let measured = members.contains { $0.measure != nil }
@@ -103,14 +103,18 @@ enum PipelineGrouping {
                 sourceText: joinedText(members.map(\.text)), balloon: enclosingBalloon(bounds, balloons), measureBounds: measured,
                 detectedBalloon: enclosingBalloon(bounds, balloons))
         }
-        let order = readingOrder(blocks, layout: layout, pageSize: pageSize, raster: raster, direction: direction)
-        blocks = order.enumerated().map { rank, index in
+        return ordered(blocks, layout: layout, pageSize: pageSize, raster: raster, direction: direction)
+    }
+
+    /// `blocks` in reading order, renumbered (`id` == `readingOrder` == rank).
+    static func ordered(_ blocks: [PipelineBlock], layout: [PipelineLayoutRegion], pageSize: CGSize,
+                        raster: PipelineGrayRaster?, direction: PipelineReadingDirection) -> [PipelineBlock] {
+        readingOrder(blocks, layout: layout, pageSize: pageSize, raster: raster, direction: direction).enumerated().map { rank, index in
             var block = blocks[index]
             block.id = rank
             block.readingOrder = rank
             return block
         }
-        return blocks
     }
 
     /// Top-to-bottom bands of overlapping rows, ordered inside by the reading direction
@@ -223,10 +227,7 @@ extension PipelineGrouping {
               pageSize.width >= 1, pageSize.height >= 1, blocks.count > 1 else { return blocks }
         let grid = PipelineLearnedInterior.Grid(raster: raster, sx: CGFloat(raster.width) / pageSize.width,
                                                 sy: CGFloat(raster.height) / pageSize.height)
-        func median(_ v: [CGFloat]) -> CGFloat {
-            let s = v.sorted(), n = s.count
-            return n % 2 == 1 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2
-        }
+        let median = PipelineRoleFilter.median
         let candidates = blocks.indices.filter { blocks[$0].vertical && blocks[$0].role != .background && !blocks[$0].lines.isEmpty }
         let em = Dictionary(uniqueKeysWithValues: candidates.map { ($0, median(blocks[$0].lines.map(\.bounds.width))) })
         var parent = Array(blocks.indices)
@@ -285,13 +286,7 @@ extension PipelineGrouping {
             block.detectedBalloon = block.balloon
             out.append(block)
         }
-        let order = readingOrder(out, layout: layout, pageSize: pageSize, raster: raster, direction: direction)
-        return order.enumerated().map { rank, index in
-            var block = out[index]
-            block.id = rank
-            block.readingOrder = rank
-            return block
-        }
+        return ordered(out, layout: layout, pageSize: pageSize, raster: raster, direction: direction)
     }
 
     /// The paper flood from `a` (both blocks' lines erased) covers more than half of `b`'s cells, and the flood with

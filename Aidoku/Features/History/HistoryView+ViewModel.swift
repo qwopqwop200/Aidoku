@@ -142,7 +142,7 @@ extension HistoryView.ViewModel {
         let issued = UUID()
         loadTaskID = issued
         let task = Task.detached {
-            while !Task.isCancelled, await self.isCurrentHistoryGeneration(generation) {
+            while !Task.isCancelled, await self.historyReloadGeneration == generation {
                 if let newObjectCount = await self.processHistoryObjects(limit: ids.count, offset: 0, chapterIds: ids) {
                     await self.increaseOffset(by: newObjectCount.inserted, generation: generation)
                     break
@@ -560,10 +560,6 @@ extension HistoryView.ViewModel {
 
 // MARK: Setters
 extension HistoryView.ViewModel {
-    private func isCurrentHistoryGeneration(_ generation: Int) -> Bool {
-        generation == historyReloadGeneration
-    }
-
     private func increaseOffset(by value: Int, generation: Int) {
         guard generation == historyReloadGeneration else { return }
         offset += value

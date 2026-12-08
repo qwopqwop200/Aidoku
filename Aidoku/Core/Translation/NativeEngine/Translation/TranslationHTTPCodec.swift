@@ -37,9 +37,7 @@ enum TranslationHTTPCodec {
 
     /// IDs whose identical long output is shared by substantially different long sources: retry
     /// candidates (real paraphrases can coincide). Short or near-identical sources never retry.
-    static func independentSourceRetryIDs(
-        request: RemoteTranslationRequest, result: RemoteTranslationBatchResult
-    ) -> [String] {
+    static func independentSourceRetryIDs(request: RemoteTranslationRequest, result: RemoteTranslationBatchResult) -> [String] {
         guard request.segments.count > 1 else { return [] }
         let outputs = Dictionary(result.translations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         func letters(_ text: String) -> [Unicode.Scalar] {
@@ -75,9 +73,7 @@ enum TranslationHTTPCodec {
     }
 
     /// An isolated request cannot reassign other segments' text to this ID.
-    static func independentSourceRetryRequest(
-        id: String, request: RemoteTranslationRequest
-    ) -> RemoteTranslationRequest? {
+    static func independentSourceRetryRequest(id: String, request: RemoteTranslationRequest) -> RemoteTranslationRequest? {
         guard let segment = request.segments.first(where: { $0.id == id }) else { return nil }
         var isolated = RemoteTranslationRequest(sourceLanguage: request.sourceLanguage,
             targetLanguage: request.targetLanguage, segments: [segment])
@@ -180,14 +176,11 @@ enum TranslationHTTPCodec {
                     .base64EncodedString()
             }
             if chatOptions.compactStructuredOutput {
-                root["structured_outputs"] = [
-                    "regex": try compactOutputPattern(
-                        segmentIDs: request.segments.map(\.id), filtersSFX: filtersSFX, filtersBackground: filtersBackground
-                    ),
-                ]
+                root["structured_outputs"] = ["regex": try compactOutputPattern(
+                    segmentIDs: request.segments.map(\.id), filtersSFX: filtersSFX, filtersBackground: filtersBackground)]
             }
         }
-        let root: [String: Any]
+        var root: [String: Any]
         switch configuration.apiProtocol {
         case .responses:
             var responsesRoot: [String: Any] = [
@@ -199,14 +192,7 @@ enum TranslationHTTPCodec {
                 "seed": request.samplingSeed,
                 "instructions": instructions,
                 "input": [["role": "user", "content": responsesContent]],
-                "text": [
-                    "format": [
-                        "type": "json_schema",
-                        "name": "translation_batch",
-                        "strict": true,
-                        "schema": schema,
-                    ],
-                ],
+                "text": ["format": ["type": "json_schema", "name": "translation_batch", "strict": true, "schema": schema]],
             ]
             try addCustomExtensions(to: &responsesRoot)
             // vLLM rejects text.format together with structured_outputs.
@@ -233,27 +219,20 @@ enum TranslationHTTPCodec {
             try addCustomExtensions(to: &chatRoot)
             if !chatOptions.compactStructuredOutput {
                 chatRoot["response_format"] = [
-                    "type": "json_schema",
-                    "json_schema": [
-                        "name": "translation_batch",
-                        "strict": true,
-                        "schema": schema,
-                    ],
+                    "type": "json_schema", "json_schema": ["name": "translation_batch", "strict": true, "schema": schema],
                 ]
             }
             if chatOptions.stream { chatRoot["stream"] = true }
             if configuration.reasoningEffort != .modelDefault { chatRoot["reasoning_effort"] = configuration.reasoningEffort.rawValue }
             root = chatRoot
         }
-
-        var body = root
         if isOpenRouter(configuration.baseURL), let routing = openRouterRouting(model: configuration.model) {
-            body["provider"] = routing
+            root["provider"] = routing
         }
-        guard JSONSerialization.isValidJSONObject(body) else {
+        guard JSONSerialization.isValidJSONObject(root) else {
             throw RemoteTranslationError.invalidRequest("translation payload cannot be represented as JSON")
         }
-        return try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
+        return try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
     /// Upstream hosts pinned per model. In an 830-page live run of gemma-4-26b, CoreWeave replies looped to
@@ -315,22 +294,15 @@ enum TranslationHTTPCodec {
         sfxSourceTexts: [String: String]? = nil,
         backgroundSourceTexts: [String: String]? = nil
     ) throws -> [RemoteTranslatedSegment] {
-        let object: Any
-        do {
-            object = try JSONSerialization.jsonObject(with: data)
-        } catch {
+        guard let object = try? JSONSerialization.jsonObject(with: data) else {
             throw RemoteTranslationError.invalidResponse("response body is not valid JSON")
         }
         guard let root = object as? [String: Any] else {
             throw RemoteTranslationError.invalidResponse("response root must be a JSON object")
         }
-
         let envelopeText = try apiProtocol == .responses ? responsesEnvelopeText(root) : chatCompletionsEnvelopeText(root)
-        return try parseTranslationEnvelope(
-            envelopeText,
-            expectedSegmentIDs: expectedSegmentIDs, sfxSourceTexts: sfxSourceTexts,
-            backgroundSourceTexts: backgroundSourceTexts
-        )
+        return try parseTranslationEnvelope(envelopeText, expectedSegmentIDs: expectedSegmentIDs,
+                                            sfxSourceTexts: sfxSourceTexts, backgroundSourceTexts: backgroundSourceTexts)
     }
 
     /// Resolved only at the model boundary, in a fixed English locale (keeps zh-Hant, pt-BR distinct).
@@ -394,19 +366,9 @@ enum TranslationHTTPCodec {
         if filtersSFX || filtersBackground { properties["type"] = ["type": "string", "enum": textRoles] }
         let itemSchema: [String: Any] = ["type": "object", "additionalProperties": false,
                                        "properties": properties, "required": properties.keys.sorted()]
-        return [
-            "type": "object",
-            "additionalProperties": false,
-            "properties": [
-                "translations": [
-                    "type": "array",
-                    "minItems": segmentIDs.count,
-                    "maxItems": segmentIDs.count,
-                    "items": itemSchema,
-                ],
-            ],
-            "required": ["translations"],
-        ]
+        return ["type": "object", "additionalProperties": false, "required": ["translations"], "properties": [
+            "translations": ["type": "array", "minItems": segmentIDs.count, "maxItems": segmentIDs.count, "items": itemSchema],
+        ]]
     }
 
     private static func responsesEnvelopeText(_ root: [String: Any]) throws -> String {
@@ -428,7 +390,6 @@ enum TranslationHTTPCodec {
             throw RemoteTranslationError.invalidResponse("the Responses API did not complete successfully"
                 + stopDetail(["status": status]))
         }
-
         guard let output = root["output"] as? [Any] else {
             throw RemoteTranslationError.invalidResponse("missing Responses API output array")
         }
@@ -445,9 +406,7 @@ enum TranslationHTTPCodec {
                 if part["type"] as? String == "refusal" || (part["refusal"] as? String)?.isEmpty == false {
                     throw RemoteTranslationError.refused
                 }
-                if part["type"] as? String == "output_text", let text = part["text"] as? String {
-                    outputTexts.append(text)
-                }
+                if part["type"] as? String == "output_text", let text = part["text"] as? String { outputTexts.append(text) }
             }
         }
         guard outputTexts.count == 1, let text = outputTexts.first else {
@@ -470,9 +429,7 @@ enum TranslationHTTPCodec {
         try validateChatFinish(reason: choice["finish_reason"] as? String,
                                refused: (message["refusal"] as? String)?.isEmpty == false,
                                completionTokens: (root["usage"] as? [String: Any])?["completion_tokens"])
-        if let content = message["content"] as? String {
-            return content
-        }
+        if let content = message["content"] as? String { return content }
         if let parts = message["content"] as? [Any] {
             let texts = parts.compactMap { value -> String? in
                 guard let part = value as? [String: Any], part["type"] as? String == "text" else { return nil }
@@ -531,7 +488,6 @@ enum TranslationHTTPCodec {
               let translations = root["translations"] as? [Any], translations.count == expectedSegmentIDs.count else {
             throw RemoteTranslationError.invalidResponse("structured translation does not match the required schema")
         }
-
         let expectedIDs = Set(expectedSegmentIDs)
         var accepted: [String: RemoteTranslatedSegment] = [:]
         for rawItem in translations {
@@ -610,11 +566,8 @@ enum TranslationHTTPCodec {
         try decoder.consume(body)
         try decoder.finish()
         try validateChatFinish(reason: decoder.finishReason, refused: decoder.refused)
-        return try parseTranslationEnvelope(
-            decoder.content,
-            expectedSegmentIDs: expectedSegmentIDs, sfxSourceTexts: sfxSourceTexts,
-            backgroundSourceTexts: backgroundSourceTexts
-        )
+        return try parseTranslationEnvelope(decoder.content, expectedSegmentIDs: expectedSegmentIDs,
+                                            sfxSourceTexts: sfxSourceTexts, backgroundSourceTexts: backgroundSourceTexts)
     }
 }
 
@@ -648,9 +601,7 @@ extension TranslationHTTPCodec {
         return changed ? String(output) : text
     }
 
-    private static func leakedEscape(
-        _ scalars: [Unicode.Scalar], at index: Int, source: String?
-    ) -> ([Unicode.Scalar], Int)? {
+    private static func leakedEscape(_ scalars: [Unicode.Scalar], at index: Int, source: String?) -> ([Unicode.Scalar], Int)? {
         guard index + 1 < scalars.count else { return nil }
         let literal = { (length: Int) in String(String.UnicodeScalarView(scalars[index..<(index + length)])) }
         switch scalars[index + 1] {

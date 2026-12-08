@@ -36,7 +36,7 @@ the RUN_PREFIX pages are scored (selection and metric).
 (GT paragraphs with dE76(fill, GT fill) > 12, median dE, same-colour pair inconsistency) for chained train LOFO
 (pass 1, pass 2 and ranker refit without the fold) and dev/test, next to the current resources.
 """
-import argparse, collections, zlib, hashlib, itertools, json, math, os, pickle, shutil, statistics, struct, sys, tempfile, time
+import argparse, collections, zlib, hashlib, itertools, json, os, pickle, shutil, statistics, struct, sys, tempfile, time
 import warnings
 from pathlib import Path
 import numpy as np
@@ -84,18 +84,9 @@ def log(*a): print(*a, flush=True)
 
 
 # ---------------------------------------------------------------- inputs
-def folds():
-    return {p['page_id']: (p['split'] if p['split'] in ('dev', 'test') else f"f{p['fold']}")
-            for p in json.load(open(ws.MANIFEST))['pages']}
-
-
+@ws.gt_cache('fill.pkl')
 def gt_items():
-    """{page: [GT paragraph]} from source_appearance records, cached per GT file version."""
-    st = os.stat(ws.GT); key = f'{ws.GT}:{st.st_size}:{st.st_mtime_ns}'
-    f = ws.data('retrain', 'fill', 'gt_items.pkl')
-    if f.exists():
-        k, v = pickle.load(open(f, 'rb'))
-        if k == key: return v
+    """{page: [GT paragraph]} from source_appearance records."""
     out = collections.defaultdict(list)
     for r in json.load(open(ws.GT))['records']:
         if r.get('scope') != 'source_appearance': continue
@@ -104,9 +95,7 @@ def gt_items():
         polys = [[(p[0] + x0, p[1] + y0) for p in q] for q in polys]
         xs = [p[0] for q in polys for p in q]; ys = [p[1] for q in polys for p in q]
         out[l['page']].append(dict(box=(min(xs), min(ys), max(xs), max(ys)), polys=polys, fill=l['fill']['rgb']))
-    out = dict(out)
-    pickle.dump((key, out), open(f, 'wb'))
-    return out
+    return dict(out)
 
 
 def match(items, blocks):
@@ -124,7 +113,7 @@ def match(items, blocks):
 
 def pages(prefix, stages):
     """Ordered {pid: page}: split dirs train/dev/test, file names sorted."""
-    G = gt_items(); FOLD = folds(); out = {}
+    G = gt_items(); FOLD = ws.folds(); out = {}
     for split in SPLITS:
         d = Path(f'{prefix}_{split}') / 'pages'
         for fn in sorted(os.listdir(d)):
