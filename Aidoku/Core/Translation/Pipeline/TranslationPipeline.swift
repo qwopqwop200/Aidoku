@@ -325,7 +325,7 @@ enum TranslationPipeline {
         let finalBlocks = blocks
         async let placement: (placed: [PipelinePlacedText], ms: Double) = {
             let start = DispatchTime.now().uptimeNanoseconds
-            let placed = paintable.isEmpty ? [] : PipelineLayout.place(paintable, pageSize: pageSize)
+            let placed = paintable.isEmpty ? [] : PipelineLayout.place(paintable, pageSize: pageSize, image: page.image)
             return (placed, milliseconds(since: start))
         }()
         var erased: Erased?

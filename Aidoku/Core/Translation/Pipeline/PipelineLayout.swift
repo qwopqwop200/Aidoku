@@ -122,11 +122,31 @@ enum PipelineLayout {
 
     // MARK: - Contract
 
-    static func place(_ blocks: [PipelineBlock], pageSize: CGSize) -> [PipelinePlacedText] {
+    static func place(_ blocks: [PipelineBlock], pageSize: CGSize, image: CGImage? = nil) -> [PipelinePlacedText] {
+        var placed = placeChosen(blocks, pageSize: pageSize)
+        if let image { artRows(&placed, blocks, image: image, page: CGRect(origin: .zero, size: pageSize)) }
+        return placed
+    }
+
+    private static func placeChosen(_ blocks: [PipelineBlock], pageSize: CGSize) -> [PipelinePlacedText] {
+        // Family re-fits that keep a split word at the family size rather than take whole words smaller (`hold`, page 0372:
+        // one 19.5 px re-fit went to 18 px whole and took 16 blocks with it). Kept where no block ends smaller, one ends
+        // larger and no block breaks off a one-letter line it did not have (a larger family can `loosen` lower, page 0368).
+        let plain = place(blocks, pageSize: pageSize, hold: false)
+        let held = place(blocks, pageSize: pageSize, hold: true)
+        let before = Dictionary(plain.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
+        let after = Dictionary(held.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
+        guard before.keys.sorted() == after.keys.sorted(),
+              before.allSatisfy({ after[$0.key]!.fontPixels >= $0.value.fontPixels - 0.01 && (!loneLetter(after[$0.key]!) || loneLetter($0.value)) }),
+              before.contains(where: { after[$0.key]!.fontPixels > $0.value.fontPixels + 0.01 }) else { return plain }
+        return held
+    }
+
+    private static func place(_ blocks: [PipelineBlock], pageSize: CGSize, hold: Bool) -> [PipelinePlacedText] {
         // A block set below its family's last step that fills its detected box takes the box out to its toned ground
         // (`ground`) on each side it fills, clear of other text and boxes (page 0305: a gray balloon's box 37 px short
         // held 14 blocks at 45.5 px). Kept where no block ends smaller and one ends larger.
-        let plain = settle(blocks, pageSize: pageSize)
+        let plain = settle(blocks, pageSize: pageSize, hold: hold)
         let page = CGRect(origin: .zero, size: pageSize)
         let before = Dictionary(plain.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
         let paintable = blocks.filter(isPaintable)
@@ -155,7 +175,7 @@ enum PipelineLayout {
             widened[index].detectedBalloon = grown
         }
         guard widened != blocks else { return plain }
-        let wide = settle(widened, pageSize: pageSize)
+        let wide = settle(widened, pageSize: pageSize, hold: hold)
         let after = Dictionary(wide.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
         guard before.keys.sorted() == after.keys.sorted(), before.allSatisfy({ after[$0.key]! >= $0.value.fontPixels - 0.01 }),
               before.contains(where: { after[$0.key]! > $0.value.fontPixels + 0.01 }) else { return plain }
@@ -173,12 +193,12 @@ enum PipelineLayout {
         return wide
     }
 
-    private static func settle(_ blocks: [PipelineBlock], pageSize: CGSize) -> [PipelinePlacedText] {
+    private static func settle(_ blocks: [PipelineBlock], pageSize: CGSize, hold: Bool) -> [PipelinePlacedText] {
         // Family members splitting words (`splitGain`) are kept only where some block ends larger and none smaller, frames
         // level before stay level (page 0169: one taller column rose off its row) and no block gains more than one line
         // (pages 0267, 0355: split into a column of two-letter lines).
-        let plain = place(blocks, pageSize: pageSize, relief: false)
-        let relieved = place(blocks, pageSize: pageSize, relief: true)
+        let plain = place(blocks, pageSize: pageSize, relief: false, hold: hold)
+        let relieved = place(blocks, pageSize: pageSize, relief: true, hold: hold)
         let before = Dictionary(plain.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
         let after = Dictionary(relieved.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
         guard before.keys.sorted() == after.keys.sorted(),
@@ -190,15 +210,15 @@ enum PipelineLayout {
         return relieved
     }
 
-    private static func place(_ blocks: [PipelineBlock], pageSize: CGSize, relief: Bool) -> [PipelinePlacedText] {
+    private static func place(_ blocks: [PipelineBlock], pageSize: CGSize, relief: Bool, hold: Bool) -> [PipelinePlacedText] {
         // A family's smallest member whose short first word (one letter, a lone mark) sits alone on a line may let a
         // long word start on that line (`MeasuredText.fill`) when that fits it >= 1.05x larger (pages 0425, 0764, 0811).
         // Kept only where its family ends larger and no block anywhere ends smaller.
         var candidates = Set<Int>()
-        let plain = place(blocks, pageSize: pageSize, fills: [], candidates: &candidates, relief: relief)
+        let plain = place(blocks, pageSize: pageSize, fills: [], candidates: &candidates, relief: relief, hold: hold)
         guard !candidates.isEmpty else { return plain }
         var unused = Set<Int>()
-        let filled = place(blocks, pageSize: pageSize, fills: candidates, candidates: &unused, relief: relief)
+        let filled = place(blocks, pageSize: pageSize, fills: candidates, candidates: &unused, relief: relief, hold: hold)
         let before = Dictionary(plain.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
         let after = Dictionary(filled.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
         // Nor where same-size frames sharing a top drift 1 em or more apart (page 0830: a row of columns, one pushed
@@ -217,7 +237,7 @@ enum PipelineLayout {
         let grown = candidates.filter { id in after[id].map { $0 >= (before[id] ?? .infinity) * 1.05 } ?? false }
         guard !grown.isEmpty else { return plain }
         if grown == candidates { return filled }
-        let kept = place(blocks, pageSize: pageSize, fills: grown, candidates: &unused, relief: relief)
+        let kept = place(blocks, pageSize: pageSize, fills: grown, candidates: &unused, relief: relief, hold: hold)
         let sizes = Dictionary(kept.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
         return sizes.keys.sorted() == before.keys.sorted() && before.allSatisfy({ sizes[$0.key]! >= $0.value - 0.01 })
             && !breaks(kept) ? kept : plain
@@ -226,13 +246,14 @@ enum PipelineLayout {
     // A short word `oneWord` sets at its family's size past a narrow balloon does not hold the family down (page 0310: a
     // 3-letter word in a 46 px balloon held seven blocks at 18.25 px). Kept where no block ends smaller and a family of one
     // size keeps one; a family a later pass splits takes its smallest member's size (2 more tries).
-    private static func place(_ blocks: [PipelineBlock], pageSize: CGSize, fills: Set<Int>, candidates: inout Set<Int>, relief: Bool) -> [PipelinePlacedText] {
+    private static func place(_ blocks: [PipelineBlock], pageSize: CGSize, fills: Set<Int>, candidates: inout Set<Int>, relief: Bool,
+                              hold: Bool) -> [PipelinePlacedText] {
         var found = candidates, freed = false, cohorts: [[Int]] = []
-        var trial = place(blocks, pageSize: pageSize, fills: fills, candidates: &found, relief: relief, short: true, ceilings: [:],
+        var trial = place(blocks, pageSize: pageSize, fills: fills, candidates: &found, relief: relief, hold: hold, short: true, ceilings: [:],
                           freed: &freed, cohorts: &cohorts)
         guard freed else { candidates = found; return trial }
         var unused = false
-        let plain = place(blocks, pageSize: pageSize, fills: fills, candidates: &candidates, relief: relief, short: false, ceilings: [:],
+        let plain = place(blocks, pageSize: pageSize, fills: fills, candidates: &candidates, relief: relief, hold: hold, short: false, ceilings: [:],
                           freed: &unused, cohorts: &cohorts)
         let before = Dictionary(plain.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
         var ceilings: [Int: CGFloat] = [:]
@@ -250,14 +271,14 @@ enum PipelineLayout {
             guard attempt < 2 else { break }
             for ids in split { let low = ids.map { after[$0]! }.min()!; for id in ids { ceilings[id] = min(ceilings[id] ?? low, low) } }
             found = []
-            trial = place(blocks, pageSize: pageSize, fills: fills, candidates: &found, relief: relief, short: true, ceilings: ceilings,
+            trial = place(blocks, pageSize: pageSize, fills: fills, candidates: &found, relief: relief, hold: hold, short: true, ceilings: ceilings,
                           freed: &unused, cohorts: &cohorts)
         }
         return plain
     }
 
     private static func place(_ blocks: [PipelineBlock], pageSize: CGSize, fills: Set<Int>, candidates: inout Set<Int>, relief: Bool,
-                              short: Bool, ceilings: [Int: CGFloat], freed: inout Bool, cohorts ids: inout [[Int]]) -> [PipelinePlacedText] {
+                              hold: Bool, short: Bool, ceilings: [Int: CGFloat], freed: inout Bool, cohorts ids: inout [[Int]]) -> [PipelinePlacedText] {
         let page = CGRect(origin: .zero, size: pageSize)
         guard page.width >= 1, page.height >= 1 else { return [] }
         let tuning = PipelineTuning.current
@@ -446,7 +467,7 @@ enum PipelineLayout {
                     let others = frames.enumerated().compactMap { $0.offset != index ? $0.element : nil }
                     for context in [Array(frames[..<index]), others] {
                         var result = placeBlock(paintable[index], text: texts[index], page: page, obstacles: obstacles(index, context),
-                                                placedFrames: context, source: plan.sources[index], cap: plan.caps[index], limit: size)
+                                                placedFrames: context, source: plan.sources[index], cap: plan.caps[index], limit: size, hold: hold)
                         if result.fontPixels < size - 0.01, splits(index) || splitting.contains(index) {
                             let split = placeBlock(paintable[index], text: texts[index], page: page, obstacles: obstacles(index, context),
                                                    placedFrames: context, source: plan.sources[index], cap: plan.caps[index], limit: size,
@@ -2894,23 +2915,23 @@ enum PipelineLayout {
     private static func placeBlock(_ block: PipelineBlock, text: MeasuredText, page: CGRect, obstacles: [CGRect],
                                    placedFrames: [CGRect], source: CGFloat, cap: CGFloat,
                                    limit: CGFloat? = nil, balloons: [CGRect] = [], spill: Bool = false,
-                                   splitWords: Bool = false, flatSpans: Bool = false) -> PipelinePlacedText {
+                                   splitWords: Bool = false, flatSpans: Bool = false, hold: Bool = false) -> PipelinePlacedText {
         let gap = PipelineTuning.current.layoutFrameGap * source
         let tight = placeBlockOnce(block, text: text, page: page, obstacles: obstacles, placedFrames: placedFrames,
                                    source: source, cap: cap, limit: limit, balloons: balloons, spill: spill, splitWords: splitWords,
-                                   flatSpans: flatSpans)
+                                   flatSpans: flatSpans, hold: hold)
         guard gap > 0, !placedFrames.isEmpty else { return tight }
         let spaced = placeBlockOnce(block, text: text, page: page, obstacles: obstacles,
                                     placedFrames: placedFrames.map { $0.insetBy(dx: -gap, dy: -gap) },
                                     source: source, cap: cap, limit: limit, balloons: balloons, spill: spill, splitWords: splitWords,
-                                    flatSpans: flatSpans)
+                                    flatSpans: flatSpans, hold: hold)
         return spaced.fontPixels >= tight.fontPixels - 0.01 ? spaced : tight
     }
 
     private static func placeBlockOnce(_ block: PipelineBlock, text: MeasuredText, page: CGRect, obstacles: [CGRect],
                                        placedFrames: [CGRect], source: CGFloat, cap: CGFloat,
                                        limit: CGFloat? = nil, balloons: [CGRect] = [], spill allowed: Bool = false,
-                                       splitWords: Bool = false, flatSpans: Bool = false) -> PipelinePlacedText {
+                                       splitWords: Bool = false, flatSpans: Bool = false, hold: Bool = false) -> PipelinePlacedText {
         // `cap` sets the box rules (stroke, tall-paragraph width); `limit` only lowers the largest size,
         // so a family re-fit below the cap keeps the box its first fit had.
         var maximum = min(cap, limit ?? cap)
@@ -3143,13 +3164,26 @@ enum PipelineLayout {
         if let rows = block.rows, !fitted.vertical, !oneLine, !flattened || (flatSpans && block.detectedBalloon != nil), box == target || flatSpans, target == start || flatSpans {
             let whole = active.widestWord * fitted.size / referenceSize <= (box.width - 2 * strokeInset(fitted.size)) * widthSlack
             // A fit that cuts a word first looks for whole words along the row spans, at nearly its size or larger.
-            let rescue = PipelineTuning.current.layoutSpanWhole
+            var rescue = PipelineTuning.current.layoutSpanWhole
             var unsplit = false
             if rescue > 0, fitted.split,
                NativeTranslationFontFitSearch.largestFitting(minimum: fitted.size * rescue, maximum: maximum, fits: {
                    spanFit(active, size: $0, rows: rows, centreY: anchor.y, stroke: strokeInset($0), whole: true) != nil
                }) != nil {
                 unsplit = true
+                // A family re-fit (`hold`) below the cap trades its split for whole words at a smaller size only where the cap's fit
+                // would too; else only at its size (page 0372: 19.5 px split went to 18 px whole and took 16 blocks with it).
+                if hold, maximum < cap - 0.01 {
+                    let kept = (maximum, active)
+                    maximum = cap
+                    if let free = fit(in: box), free.split, !free.vertical,
+                       NativeTranslationFontFitSearch.largestFitting(minimum: free.size * rescue, maximum: cap, fits: {
+                           spanFit(active, size: $0, rows: rows, centreY: anchor.y, stroke: strokeInset($0), whole: true) != nil
+                       }) == nil {
+                        rescue = 1
+                    }
+                    (maximum, active) = kept
+                }
             }
             // Lettering 0.75 of its detected balloon's width or more stays within that width (page 0385: 174 px in 139).
             let held = block.detectedBalloon.flatMap { source >= 0.75 * $0.width ? $0.width : nil }
@@ -3572,6 +3606,218 @@ extension PipelineLayout {
                     placed[index] = found
                 }
             }
+        }
+    }
+}
+
+// MARK: - Art pass
+
+extension PipelineLayout {
+    /// Art cells of the page drawn at most 768 px a side: a cell whose colour is off its raster row's paper colour
+    /// (the row's most common colour) by more than `artDistance` in a channel, or on an edge steeper than `artEdge`;
+    /// cells under paintable source text are not art (S7 erases them).
+    struct ArtMap {
+        let width: Int, height: Int, sx: CGFloat, sy: CGFloat
+        private let sums: [Int32]
+
+        init?(_ image: CGImage, page: CGRect, text: [CGRect]) {
+            let scale = min(1, 768 / CGFloat(max(image.width, image.height)))
+            let w = max(1, Int(CGFloat(image.width) * scale)), h = max(1, Int(CGFloat(image.height) * scale))
+            guard w > 2, h > 2, page.width >= 1, page.height >= 1 else { return nil }
+            var rgba = [UInt8](repeating: 255, count: w * h * 4)
+            let drawn = rgba.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(data: bytes.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                context.interpolationQuality = .medium
+                context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
+            }
+            guard drawn else { return nil }
+            width = w; height = h; sx = CGFloat(w) / page.width; sy = CGFloat(h) / page.height
+            var art = [Bool](repeating: false, count: w * h)
+            for y in 0..<h {
+                let codes = (0..<w).map { x -> Int in
+                    let i = (y * w + x) * 4
+                    return Int(rgba[i] >> 2) << 12 | Int(rgba[i + 1] >> 2) << 6 | Int(rgba[i + 2] >> 2)
+                }.sorted()
+                var best = codes[0], bestCount = 0, start = 0
+                for k in 1...w where k == w || codes[k] != codes[start] {
+                    if k - start > bestCount { bestCount = k - start; best = codes[start] }
+                    start = k
+                }
+                let paper = [(best >> 12) * 4 + 2, ((best >> 6) & 63) * 4 + 2, (best & 63) * 4 + 2]
+                func gray(_ x: Int, _ y: Int) -> Int { let i = (y * w + x) * 4; return (Int(rgba[i]) + Int(rgba[i + 1]) + Int(rgba[i + 2])) / 3 }
+                for x in 0..<w {
+                    let i = (y * w + x) * 4
+                    let off = max(abs(Int(rgba[i]) - paper[0]), abs(Int(rgba[i + 1]) - paper[1]), abs(Int(rgba[i + 2]) - paper[2]))
+                    let g = gray(x, y)
+                    let edge = (x + 1 < w ? abs(g - gray(x + 1, y)) : 0) + (y + 1 < h ? abs(g - gray(x, y + 1)) : 0)
+                    art[y * w + x] = off > PipelineLayout.artDistance || edge > PipelineLayout.artEdge
+                }
+            }
+            for rect in text {
+                let x0 = max(0, Int((rect.minX * sx).rounded(.down)) - 1), x1 = min(w, Int((rect.maxX * sx).rounded(.up)) + 1)
+                let y0 = max(0, Int((rect.minY * sy).rounded(.down)) - 1), y1 = min(h, Int((rect.maxY * sy).rounded(.up)) + 1)
+                guard x0 < x1, y0 < y1 else { continue }
+                for y in y0..<y1 { for x in x0..<x1 { art[y * w + x] = false } }
+            }
+            var sums = [Int32](repeating: 0, count: (w + 1) * (h + 1))
+            for y in 0..<h {
+                var run: Int32 = 0
+                for x in 0..<w {
+                    run += art[y * w + x] ? 1 : 0
+                    sums[(y + 1) * (w + 1) + x + 1] = sums[y * (w + 1) + x + 1] + run
+                }
+            }
+            self.sums = sums
+        }
+
+        func box(_ rect: CGRect) -> (x0: Int, y0: Int, x1: Int, y1: Int)? {
+            guard !rect.isNull, [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy({ $0.isFinite }) else { return nil }
+            let x0 = max(0, Int((rect.minX * sx).rounded())), x1 = min(width, Int((rect.maxX * sx).rounded()))
+            let y0 = max(0, Int((rect.minY * sy).rounded())), y1 = min(height, Int((rect.maxY * sy).rounded()))
+            return x0 < x1 && y0 < y1 ? (x0, y0, x1, y1) : nil
+        }
+
+        func count(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> Int {
+            Int(sums[y1 * (width + 1) + x1] - sums[y0 * (width + 1) + x1] - sums[y1 * (width + 1) + x0] + sums[y0 * (width + 1) + x0])
+        }
+
+        /// Art cells under `rect`, in page px squared.
+        func ink(_ rect: CGRect) -> CGFloat {
+            guard let b = box(rect) else { return 0 }
+            return CGFloat(count(b.x0, b.y0, b.x1, b.y1)) / (sx * sy)
+        }
+
+        /// The art-free run of page columns across the band `y0..<y1` (columns with at most `artColumn` art) that
+        /// overlaps `span` most (else lies nearest it), gaps under 0.3 em bridged; nil under `minimum` wide.
+        func ground(_ y0: CGFloat, _ y1: CGFloat, span: (CGFloat, CGFloat), em: CGFloat, minimum: CGFloat) -> (CGFloat, CGFloat)? {
+            guard let band = box(CGRect(x: 0, y: y0, width: CGFloat(width) / sx, height: y1 - y0)) else { return nil }
+            let rows = band.y1 - band.y0
+            let free = (0..<width).map { CGFloat(count($0, band.y0, $0 + 1, band.y1)) <= PipelineLayout.artColumn * CGFloat(rows) }
+            let bridge = Int((0.3 * em * sx).rounded())
+            var runs: [(Int, Int)] = []
+            var x = 0
+            while x < width {
+                guard free[x] else { x += 1; continue }
+                var end = x
+                while end < width {
+                    if free[end] { end += 1; continue }
+                    var next = end
+                    while next < width, !free[next] { next += 1 }
+                    guard next < width, next - end <= bridge else { break }
+                    end = next
+                }
+                runs.append((x, end)); x = end
+            }
+            let pages = runs.map { (CGFloat($0.0) / sx, CGFloat($0.1) / sx) }.filter { $0.1 - $0.0 >= minimum }
+            func overlap(_ r: (CGFloat, CGFloat)) -> CGFloat { min(r.1, span.1) - max(r.0, span.0) }
+            return pages.max { overlap($0) < overlap($1) }
+        }
+    }
+
+    static let artDistance = 20
+    static let artEdge = 24
+    static let artColumn: CGFloat = 0.03
+    /// Least art (source em squared) a row's move must uncover (`artRows`).
+    static let artGate: CGFloat = 30
+
+    /// A row of three or more free frames set from vertical columns, spread wider than its columns (pages 0065, 0256, 0282):
+    /// it slides into the art-free ground beside its columns, lines still past it re-wrap narrower. Kept only when the
+    /// move uncovers at least `artGate` em squared of art (art under the row before minus after).
+    static func artRows(_ placed: inout [PipelinePlacedText], _ blocks: [PipelineBlock], image: CGImage, page: CGRect) {
+        let byID = Dictionary(blocks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        guard placed.allSatisfy({ byID[$0.blockID] != nil }) else { return }
+        let block = placed.map { byID[$0.blockID]! }
+        let free = placed.indices.filter {
+            placed[$0].angle == nil && block[$0].detectedBalloon == nil && !placed[$0].vertical && block[$0].vertical
+        }
+        guard free.count >= 3, let art = ArtMap(image, page: page, text: blocks.filter(isPaintable).map(\.bounds)) else { return }
+        var seen = Set<Int>()
+        var groups: [[Int]] = []
+        for index in free where !seen.contains(index) {
+            let line = free.filter { abs(placed[$0].frame.minY - placed[index].frame.minY) < 0.5 }
+            seen.formUnion(line)
+            let em = line.map { placed[$0].fontPixels }.max() ?? 0
+            var group: [Int] = []
+            for member in line.sorted(by: { block[$0].bounds.minX < block[$1].bounds.minX }) {
+                if let last = group.last, block[member].bounds.minX - block[last].bounds.maxX > 4 * em { groups.append(group); group = [] }
+                group.append(member)
+            }
+            groups.append(group)
+        }
+        for row in groups where row.count >= 3 {
+            let em = row.map { placed[$0].fontPixels }.max() ?? 0
+            let gap = 0.5 * em
+            let frames = row.map { placed[$0].frame }
+            let left = frames.map(\.minX).min()!, right = frames.map(\.maxX).max()!, top = frames.map(\.minY).min()!
+            let sources = row.map { block[$0].bounds }
+            let span = (sources.map(\.minX).min()! - em, sources.map(\.maxX).max()! + em)
+            guard right - left > span.1 - span.0 + 0.5 else { continue }
+            let order = row.sorted { block[$0].bounds.midX < block[$1].bounds.midX }
+            var trial = placed
+            func narrow(_ member: Int, width: CGFloat, centre: CGFloat) {
+                let size = placed[member].fontPixels, stroke = strokeWidth(for: block[member], fontPixels: size)
+                let text = measured(block[member])
+                var limit = max(em, width - 2 * stroke)
+                var fit = horizontalFit(text, size: size, width: limit)
+                while fit.split, limit < page.width { limit += 0.25 * em; fit = horizontalFit(text, size: size, width: limit) }
+                let w = fit.extent.width + 2 * stroke, h = fit.extent.height + 2 * stroke
+                trial[member].frame = CGRect(x: centre - w / 2, y: placed[member].frame.minY, width: w, height: h)
+                trial[member].lines = fit.lines
+            }
+            // The art-free ground across `y0..<y1`, inset a quarter em (half an em off the page sides).
+            func groundAt(_ y0: CGFloat, _ y1: CGFloat) -> (CGFloat, CGFloat)? {
+                guard let found = art.ground(y0, y1, span: span, em: em, minimum: 4 * em) else { return nil }
+                return (max(page.minX + gap, found.0 + 0.25 * em), min(page.maxX - gap, found.1 - 0.25 * em))
+            }
+            func extent(_ members: [Int]) -> CGFloat { members.map { trial[$0].frame.width }.reduce(0, +) + gap * CGFloat(members.count - 1) }
+            // `members` (left to right) side by side on `y`, centred on the ground, kept on the page.
+            func pack(_ members: [Int], ground: (CGFloat, CGFloat), y: CGFloat) {
+                let width = extent(members)
+                var x = min(max((ground.0 + ground.1) / 2 - width / 2, page.minX + gap), page.maxX - gap - width)
+                for member in members { trial[member].frame.origin = CGPoint(x: x, y: y); x += trial[member].frame.width + gap }
+            }
+            // One tier: the row slides into the ground; too wide, the widest line re-wraps narrower (no split words)
+            // until the row fits or no line narrows. The band grows to the lines' bottom (three tries).
+            var single: [PipelinePlacedText]?
+            var bottom = frames.map(\.maxY).max()!
+            for _ in 0..<3 {
+                trial = placed
+                guard let g = groundAt(top, bottom) else { break }
+                let width = right - left
+                if width <= g.1 - g.0 {
+                    let shift = min(max(left, g.0), g.1 - width) - left
+                    for member in row { trial[member].frame.origin.x += shift }
+                } else {
+                    var stuck = Set<Int>()
+                    while extent(row) > g.1 - g.0, let widest = row.filter({ !stuck.contains($0) }).max(by: { trial[$0].frame.width < trial[$1].frame.width }) {
+                        let was = trial[widest]
+                        var request = was.frame.width - 0.25 * em
+                        repeat { narrow(widest, width: request, centre: 0); request -= 0.25 * em }
+                        while trial[widest].frame.width > was.frame.width - 0.5 && request >= 2 * em
+                        if trial[widest].frame.width > was.frame.width - 0.5 { trial[widest] = was; stuck.insert(widest) }
+                        if trial[widest].frame.width < 2 * em { stuck.insert(widest) }
+                    }
+                    pack(order, ground: g, y: top)
+                }
+                single = trial
+                let reach = row.map { trial[$0].frame.maxY }.max()!
+                if reach <= bottom + 0.5 { break }
+                bottom = reach
+            }
+            guard let single else { continue }
+            trial = single
+            let before = row.map { art.ink(placed[$0].bounds) }.reduce(0, +) / (em * em)
+            let after = row.map { art.ink(trial[$0].bounds) }.reduce(0, +) / (em * em)
+            let others = placed.indices.filter { !row.contains($0) }.map { placed[$0].bounds }
+            let members = row.map { trial[$0].bounds }
+            let apart = members.indices.allSatisfy { a in members.indices.allSatisfy { b in a == b || !members[a].intersects(members[b]) } }
+            let fits = apart && row.allSatisfy { page.contains(trial[$0].frame.insetBy(dx: 0.5, dy: 0.5)) && !intersectsAny(trial[$0].bounds, others) }
+                && !row.contains { loneLetter(trial[$0]) && !loneLetter(placed[$0]) }
+            guard fits, before - after >= artGate else { continue }
+            placed = trial
         }
     }
 }
