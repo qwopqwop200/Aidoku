@@ -259,6 +259,9 @@ enum PipelineParagraphGrouping {
             var core = stackedPiece || c.kind == .next && a.vertical && junk == 0 && gap < 0.45 && ov >= 0.9 && wr < 1.3 && !regionsDiffer
                 && rankI <= 1e-9 && rankJ <= 1e-9
             core = core || (isFallback && a.vertical && gap < 0.55)
+            // A one- or two-letter column trailing its neighbour head to head runs on its sentence (page 0723: one letter
+            // 0.56 column widths off, which the model read 0.12 for its single letter).
+            core = core || (isFallback && a.vertical && min(a.letters, b.letters) <= 2 && gap < 0.6 && head < 0.1 && ov >= 0.9 && !regionsDiffer)
             core = core || (c.kind == .overlap && junk == 0 && wr < 2 && ov >= 0.8 && !regionsDiffer)
             core = core || (c.kind != .stacked && junk == 1 && ov >= 0.8 && gap < 0.5 && wr < 1.3)
             // Horizontal rows touching edge to edge, heads aligned and one thickness, with no RF box to say otherwise, are one

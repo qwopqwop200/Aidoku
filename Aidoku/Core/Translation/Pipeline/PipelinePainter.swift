@@ -188,6 +188,10 @@ enum PipelinePainter {
     static let camouflagedHalo: CGFloat = 40, camouflaged: CGFloat = 1.4
     /// Width (em) of a halo in the page's own outline colour.
     static let houseHaloEm: CGFloat = 0.12
+    /// A source outline under this contrast with its fill is a blend of fill and paper, not an outline.
+    static let blendedOutline: CGFloat = 2.4
+    /// Painted outline width over the width the layout reserves for it.
+    static let outlineScale: CGFloat = 1.5
 
     static func luminance(_ rgb: PipelineRGB) -> CGFloat {
         func linear(_ value: UInt8) -> CGFloat {
@@ -210,8 +214,11 @@ enum PipelinePainter {
         let style = legibleStyle(block: block, fontPixels: fontPixels, background: background, samples: samples, house: house)
         // A halo in the page's outline colour is drawn whole; other halos keep the 2 px reach they were tuned with.
         let paged = house != nil && style.stroke == house && block.style?.strokeColor != house
-        return Paint(fill: color(style.fill), stroke: style.stroke.map(color), strokeWidth: style.strokeWidth,
-                     reach: paged ? max(2, style.strokeWidth + 1) : 2)
+        // Outlines are painted `outlineScale` times their layout width; the extra runs past the frame (2026-12-08: user asked
+        // for thicker outlines), so the clip reaches that much further.
+        let width = style.strokeWidth * outlineScale, extra = width - style.strokeWidth
+        return Paint(fill: color(style.fill), stroke: style.stroke.map(color), strokeWidth: width,
+                     reach: (paged ? max(2, style.strokeWidth + 1) : 2) + extra)
     }
 
     /// `legible` in sRGB bytes (without a style: black text with a white outline).
@@ -221,6 +228,15 @@ enum PipelinePainter {
         let fill = block.style?.textColor ?? black
         let stroke = block.style == nil ? white : block.style?.strokeColor
         let width = PipelineLayout.strokeWidth(for: block, fontPixels: fontPixels)
+        // A source outline barely apart from its fill is the fill blended into the paper, misread as an outline (pages 0722,
+        // 0723: red and magenta text with pink outlines at 1.95 and 1.48 beside white-outlined text in the same balloon).
+        // The page's own outline colour takes its place, or black or white, whichever parts the fill more.
+        if let text = block.style?.textColor, let outline = block.style?.strokeColor, width > 0, contrast(outline, text) < blendedOutline {
+            let edge = [house, black, white].compactMap { $0 }.first { contrast($0, text) >= blendedOutline }
+                ?? (contrast(black, text) >= contrast(white, text) ? black : white)
+            // At the source outline's width (page 0609: the same pink-on-pink block, 10.5 -> 8.1 px, user's pick).
+            return (fill, edge, width)
+        }
         guard var background, let text = block.style?.textColor else { return (fill, stroke, width) }
         let mixed = contrast(text, background) >= minimumContrast
         if mixed {

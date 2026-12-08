@@ -1548,8 +1548,8 @@ enum PipelineLayout {
                 var frame = CGRect(x: rows.centre - fit.extent.width / 2 - stroke, y: top - stroke,
                                    width: fit.extent.width + 2 * stroke, height: fit.extent.height + 2 * stroke)
                 // Free text on a shared line takes the wrap at the line's top when that also clears (page 0502: two captions
-                // side by side, one re-wrapped 1.2 em below the line; under 1 em it stays, page 0326).
-                if onLine, block.detectedBalloon == nil, abs(frame.minY - current.frame.minY) >= current.fontPixels {
+                // side by side, one re-wrapped 1.2 em below the line; page 0326: 0.6 em below it read as off the line too).
+                if onLine, block.detectedBalloon == nil, abs(frame.minY - current.frame.minY) >= 0.5 {
                     var level = frame
                     level.origin.y = current.frame.minY
                     if page.contains(level.insetBy(dx: 0.5, dy: 0.5)), !crowds(level), holds(level) { frame = level }
