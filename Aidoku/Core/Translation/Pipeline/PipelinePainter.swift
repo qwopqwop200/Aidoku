@@ -59,7 +59,10 @@ enum PipelinePainter {
             fonts[key] = font
             // Sampled before any text is drawn, so every job reads the restored background.
             let samples = sampledColours(context, under: item.frame)
-            let paint = legible(block: block, fontPixels: item.fontPixels, background: median(samples), samples: samples, house: house)
+            let ground = block.detectedBalloon == nil && PipelineLayout.strokeWidth(for: block, fontPixels: item.fontPixels) == 0
+                && busy(context, around: item.frame, fontPixels: item.fontPixels, frames: placed.map(\.frame))
+            let paint = legible(block: block, fontPixels: item.fontPixels, background: median(samples), samples: samples, house: house,
+                                busy: ground)
             return Job(item: item, block: block, font: font, clip: item.bounds.insetBy(dx: -paint.reach, dy: -paint.reach).intersection(page),
                        paint: paint)
         }
@@ -200,8 +203,9 @@ enum PipelinePainter {
     /// separates it from its fill gets the black or white outline that best separates fill (0.85) and
     /// background (0.15). A source outline is the artist's choice for that background and is kept.
     static func legible(block: PipelineBlock, fontPixels: CGFloat, background: PipelineRGB?, samples: [PipelineRGB] = [],
-                        house: PipelineRGB? = nil) -> Paint {
-        let style = legibleStyle(block: block, fontPixels: fontPixels, background: background, samples: samples, house: house)
+                        house: PipelineRGB? = nil, busy: Bool = false) -> Paint {
+        let style = legibleStyle(block: block, fontPixels: fontPixels, background: background, samples: samples, house: house,
+                                 busy: busy)
         // A halo in the page's outline colour is drawn whole; other halos keep the 2 px reach they were tuned with.
         let paged = house != nil && style.stroke == house && block.style?.strokeColor != house
         // Outlines are painted `outlineScale` times their layout width; the extra runs past the frame (2026-12-08: user asked
@@ -213,7 +217,20 @@ enum PipelinePainter {
 
     /// `legible` in sRGB bytes (without a style: black text with a white outline).
     static func legibleStyle(block: PipelineBlock, fontPixels: CGFloat, background: PipelineRGB?,
-                             samples: [PipelineRGB] = [], house: PipelineRGB? = nil) -> (fill: PipelineRGB, stroke: PipelineRGB?, strokeWidth: CGFloat) {
+                             samples: [PipelineRGB] = [], house: PipelineRGB? = nil,
+                             busy: Bool = false) -> (fill: PipelineRGB, stroke: PipelineRGB?, strokeWidth: CGFloat) {
+        let plain = plainStyle(block: block, fontPixels: fontPixels, background: background, samples: samples, house: house)
+        // Free text left without any outline over busy art round its frame (`busy`) takes a halo even on light paper
+        // (pages 0030, 0179, 0463, 0744: captions over line art read as part of the drawing).
+        guard busy, plain.stroke == nil || plain.strokeWidth <= 0, block.detectedBalloon == nil,
+              let background, let text = block.style?.textColor else { return plain }
+        let black = PipelineRGB(r: 0, g: 0, b: 0), white = PipelineRGB(r: 255, g: 255, b: 255)
+        func score(_ edge: PipelineRGB) -> CGFloat { 0.85 * contrast(text, edge) + 0.15 * contrast(background, edge) }
+        return (plain.fill, score(black) >= score(white) ? black : white, max(2, fontPixels * largeHaloEm))
+    }
+
+    private static func plainStyle(block: PipelineBlock, fontPixels: CGFloat, background: PipelineRGB?, samples: [PipelineRGB],
+                                   house: PipelineRGB?) -> (fill: PipelineRGB, stroke: PipelineRGB?, strokeWidth: CGFloat) {
         let black = PipelineRGB(r: 0, g: 0, b: 0), white = PipelineRGB(r: 255, g: 255, b: 255)
         let fill = block.style?.textColor ?? black
         let stroke = block.style == nil ? white : block.style?.strokeColor
@@ -287,7 +304,10 @@ enum PipelinePainter {
             return placed.compactMap { item in
                 guard item.fontPixels.isFinite, item.fontPixels > 0, let block = byID[item.blockID] else { return nil }
                 let samples = sampledColours(context, under: item.frame), background = median(samples)
-                let style = legibleStyle(block: block, fontPixels: item.fontPixels, background: background, samples: samples, house: house)
+                let ground = block.detectedBalloon == nil && PipelineLayout.strokeWidth(for: block, fontPixels: item.fontPixels) == 0
+                && busy(context, around: item.frame, fontPixels: item.fontPixels, frames: placed.map(\.frame))
+                let style = legibleStyle(block: block, fontPixels: item.fontPixels, background: background, samples: samples, house: house,
+                                         busy: ground)
                 return PipelinePaintRecord(blockID: item.blockID, fill: style.fill, stroke: style.stroke, strokeWidth: style.strokeWidth,
                                            background: background)
             }
@@ -302,6 +322,38 @@ enum PipelinePainter {
     }
 
     /// The 5 x 5 sample grid under `frame` in the (opaque, top-row-first) bitmap.
+    /// Busy ground: in a band `busyBand` em (at least 4 px) round the frame, outside every painted frame, at least
+    /// `busyEdge` of the pixels sit on a luma step over 40 and the luma spread (standard deviation) is at least `busySpread`.
+    static let busyBand: CGFloat = 0.5, busyEdge: CGFloat = 0.13, busySpread: CGFloat = 65
+
+    static func busy(_ context: CGContext, around frame: CGRect, fontPixels: CGFloat, frames: [CGRect]) -> Bool {
+        guard let data = context.data, context.bitsPerPixel == 32, frame.width >= 1, frame.height >= 1,
+              frame.minX.isFinite, frame.minY.isFinite else { return false }
+        let bytes = data.assumingMemoryBound(to: UInt8.self), stride = context.bytesPerRow
+        let band = max(4, busyBand * fontPixels)
+        let x0 = max(0, Int((frame.minX - band).rounded())), y0 = max(0, Int((frame.minY - band).rounded()))
+        let x1 = min(context.width, Int((frame.maxX + band).rounded())), y1 = min(context.height, Int((frame.maxY + band).rounded()))
+        guard x1 > x0 + 1, y1 > y0 + 1 else { return false }
+        let holes = frames.filter { $0.intersects(CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)) }
+            .map { (Int($0.minX), Int($0.minY), Int($0.maxX) + 1, Int($0.maxY) + 1) }
+        func luma(_ x: Int, _ y: Int) -> CGFloat {
+            let o = y * stride + x * 4
+            return (CGFloat(bytes[o]) * 299 + CGFloat(bytes[o + 1]) * 587 + CGFloat(bytes[o + 2]) * 114) / 1000
+        }
+        var count = 0, edges = 0, sum: CGFloat = 0, squares: CGFloat = 0
+        for y in y0..<y1 {
+            for x in x0..<x1 where !holes.contains(where: { x >= max(0, $0.0) && x < $0.2 && y >= max(0, $0.1) && y < $0.3 }) {
+                let v = luma(x, y)
+                let step = max(x > 0 ? abs(v - luma(x - 1, y)) : 0, y > 0 ? abs(v - luma(x, y - 1)) : 0)
+                count += 1; sum += v; squares += v * v
+                if step > 40 { edges += 1 }
+            }
+        }
+        guard count >= 50 else { return false }
+        let mean = sum / CGFloat(count), spread = (max(0, squares / CGFloat(count) - mean * mean)).squareRoot()
+        return CGFloat(edges) / CGFloat(count) >= busyEdge && spread >= busySpread
+    }
+
     static func sampledColours(_ context: CGContext, under frame: CGRect) -> [PipelineRGB] {
         guard let data = context.data, context.bitsPerPixel == 32, frame.width >= 1, frame.height >= 1,
               frame.minX.isFinite, frame.minY.isFinite else { return [] }

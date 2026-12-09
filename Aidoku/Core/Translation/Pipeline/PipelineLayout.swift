@@ -1424,6 +1424,10 @@ enum PipelineLayout {
             let block = blocks[index], current = placed[index]
             guard block.balloon != nil, !current.vertical, current.angle == nil, current.lines.count >= 2 else { continue }
             if late, block.detectedBalloon != nil || current.frame.width >= 3 * current.fontPixels { continue }
+            // Free text set across from a horizontal source keeps at least the source's line count: it widens only as far as
+            // the source paragraph's shape holds (page 0030: 5 to 10 line captions re-wrapped to 3 to 6 lines, 1.4x as wide).
+            let floor = block.detectedBalloon == nil && !block.vertical ? block.lines.count : 0
+            defer { if placed[index].lines.count < min(floor, current.lines.count) { placed[index] = current } }
             let others = placed.indices.filter { $0 != index }.map { placed[$0].bounds }
             // Line count first: frames re-wrap clear of others, and `spaceApart` then parts them sideways.
             // Free text does not re-wrap staggered right under a frame read after it (or over one read before it), under
