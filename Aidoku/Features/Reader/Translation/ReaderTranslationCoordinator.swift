@@ -450,12 +450,13 @@ extension ReaderTranslationCoordinator {
                 defer { if let self, !Task.isCancelled { self.pipelineLookahead[taskKey] = nil } }
                 let started = ProcessInfo.processInfo.systemUptime
                 do {
-                    // Pages still in memory need no source; a stored page is rebuilt over it by translatePage.
+                    // Pages still in memory need no source; a stored page is rebuilt over it by translatePage
+                    // (memory only: a sourceless disk read of a patch row is read, inflated and dropped).
                     let probe = splitsWidePages
                         ? Self.pipelineLookaheadCrops(imageSize: CGSize(width: 2, height: 1), splitsWidePages: true, direction: direction) : [unit]
                     var cached = true
                     for crop in probe where cached {
-                        cached = await ReaderTranslationPipelineService.shared.cachedPage(cacheKey: key(page, crop)) != nil
+                        cached = await ReaderTranslationPipelineService.shared.cachedPage(cacheKey: key(page, crop), persists: false) != nil
                     }
                     try Task.checkCancellation()
                     let image: UIImage? = try await cached ? nil : loader.load(page)

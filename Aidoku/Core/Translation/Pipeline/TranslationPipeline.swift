@@ -26,7 +26,7 @@ struct PipelineHooks: Sendable {
     /// S5's output when it is known ahead (replayed translations) for S5's input blocks: S6/S7 then
     /// speculate on exactly the blocks S10 paints.
     var predictOutput: (@Sendable (_ blocks: [PipelineBlock]) -> [PipelineBlock])?
-    /// The page's current scheduling rank (lower first) for shared S3 recognizer handles.
+    /// The page's current scheduling rank (lower first) for shared S3 recognizer handles and S7 inpainters.
     var recognitionRank: @Sendable () -> Int = { 0 }
     /// Whether the page is visible now: its tail skips the back slot when S5 changed nothing
     /// S6-S8 read (S9/S10 only, ~5 ms, on buffers it already holds).
@@ -348,7 +348,7 @@ enum TranslationPipeline {
                                              kept: unerased(unrefinedHit && back.styled != nil ? candidates : blocks, paintable),
                                              layout: layout,
                                              raster: (source ?? decodePixels(page.image).raster).map(PipelineRasterHandoff.init), models: models,
-                                             capturesBackground: hooks.capturesBackground, checkpoints: hooks.checkpoints)
+                                             rank: hooks.recognitionRank, capturesBackground: hooks.capturesBackground, checkpoints: hooks.checkpoints)
                 timings.stages.merge(recomputed.stages) { $0 + $1 }
                 erased = recomputed
             }
@@ -475,7 +475,7 @@ enum TranslationPipeline {
         // Skipped when the page was cancelled or S5 already failed (the result would be discarded).
         async let erased: Erased? = paintable.isEmpty || Task.isCancelled || stop.isRaised ? nil
             : erase(page, paintable: paintable, kept: unerased(blocks, paintable),
-                    layout: layout, raster: handoff, models: models,
+                    layout: layout, raster: handoff, models: models, rank: hooks.recognitionRank,
                     capturesBackground: hooks.capturesBackground, keepsSource: true, checkpoints: hooks.checkpoints)
         back.styled = await timings.record(Stage.style) { PipelineStyle.estimate(page, blocks: blocks, raster: raster) }
         // S7 then restores into the page bytes instead of a copy.
@@ -490,7 +490,8 @@ enum TranslationPipeline {
     }
 
     private static func erase(_ page: PipelinePage, paintable: [PipelineBlock], kept: [PipelineBlock] = [], layout: [PipelineLayoutRegion],
-                              raster: PipelineRasterHandoff?, models: PipelineModels, capturesBackground: Bool, keepsSource: Bool = false,
+                              raster: PipelineRasterHandoff?, models: PipelineModels, rank: @escaping @Sendable () -> Int,
+                              capturesBackground: Bool, keepsSource: Bool = false,
                               checkpoints: PipelineCheckpoints? = nil) async -> Erased {
         var timings = PipelineTimings()
         var erased = Erased()
@@ -528,7 +529,7 @@ enum TranslationPipeline {
                     return (PipelineRasterHandoff(PipelinePageRaster(width: page.width, height: page.height, rgba: pixels)), nil)
                 }
                 if let raster {
-                    let pixels = try await PipelineInpaint.restorePixels(raster, mask: removal, models: models)
+                    let pixels = try await PipelineInpaint.restorePixels(raster, mask: removal, models: models, rank: rank)
                     return (PipelineRasterHandoff(PipelinePageRaster(width: page.width, height: page.height, rgba: pixels)), nil)
                 }
                 return (nil, try await PipelineInpaint.restore(page, mask: removal, models: models))

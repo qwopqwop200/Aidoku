@@ -53,26 +53,27 @@ final class PipelineSerialExecutor: @unchecked Sendable {
     }
 }
 
-/// FIFO pool of resident instances that serve one page at a time (a second concurrent
-/// legacy `NativeCoreMLDetector.detect` cancels the first).
+/// Pool of resident instances that serve one page at a time (a second concurrent
+/// legacy `NativeCoreMLDetector.detect` cancels the first). A freed instance goes to the
+/// best-ranked waiter (ranks read then, so the visible page passes queued look-ahead), FIFO within a rank.
 final class PipelineInstancePool<Element: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var free: [Element]
-    private var waiters: [CheckedContinuation<Element, Never>] = []
+    private var waiters: [(rank: @Sendable () -> Int, continuation: CheckedContinuation<Element, Never>)] = []
 
     init(_ elements: [Element]) {
         precondition(!elements.isEmpty)
         free = elements
     }
 
-    func acquire() async -> Element {
+    func acquire(rank: @escaping @Sendable () -> Int = { 0 }) async -> Element {
         await withCheckedContinuation { continuation in
             lock.lock()
             if let element = free.popLast() {
                 lock.unlock()
                 continuation.resume(returning: element)
             } else {
-                waiters.append(continuation)
+                waiters.append((rank, continuation))
                 lock.unlock()
             }
         }
@@ -84,14 +85,15 @@ final class PipelineInstancePool<Element: Sendable>: @unchecked Sendable {
             free.append(element)
             lock.unlock()
         } else {
-            let waiter = waiters.removeFirst()
+            let ranks = waiters.map { $0.rank() }
+            let waiter = waiters.remove(at: ranks.indices.min { ranks[$0] < ranks[$1] } ?? 0)
             lock.unlock()
-            waiter.resume(returning: element)
+            waiter.continuation.resume(returning: element)
         }
     }
 
-    func with<T: Sendable>(_ body: (Element) async throws -> T) async rethrows -> T {
-        let element = await acquire()
+    func with<T: Sendable>(rank: @escaping @Sendable () -> Int = { 0 }, _ body: (Element) async throws -> T) async rethrows -> T {
+        let element = await acquire(rank: rank)
         defer { release(element) }
         return try await body(element)
     }

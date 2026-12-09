@@ -130,7 +130,12 @@ enum PipelineLayout {
     final class Memo: @unchecked Sendable {
         var texts: [String: [Bool: MeasuredText]] = [:]
         var fits: [FitInput: PipelinePlacedText] = [:]
+        /// Painted line widths by text, size and weight (`paintedLines`, rerun by each `confine`).
+        var lineWidths: [String: [CGFloat: [Bool: CGFloat]]] = [:]
+        /// `horizontalFit` wraps by text (`MeasuredText.id`), flags and limit: the size searches repeat most of them.
+        var wraps: [WrapKey: (lines: [String], widest: CGFloat, widths: [CGFloat], split: Bool)] = [:]
     }
+    struct WrapKey: Hashable { var id: Int, fill: Bool, strict: Bool, limit: CGFloat }
     @TaskLocal static var memo: Memo?
 
     /// Everything `placeBlock` reads (its text follows from the block, but for the `fill` and `strict` flags).
@@ -2447,6 +2452,8 @@ enum PipelineLayout {
         /// An over-long word, or any word after a one-letter line, starts on the line before it when two or more of its
         /// letters fit there (a flattened column whose short first word would sit alone on a line; pages 0425, 0764, 0811).
         var fill = false
+        /// This text and weight within one `place` memo (`Memo.wraps`); nil outside one.
+        var id: Int?
 
         init(_ text: String, font: CTFont) {
             func line(_ string: String) -> CTLine {
@@ -2720,7 +2727,12 @@ enum PipelineLayout {
     static func horizontalFit(_ text: MeasuredText, size: CGFloat, width: CGFloat) -> Fit {
         let scale = size / referenceSize
         let limit = max(width * widthSlack, 1) / scale
-        let wrapped = text.wrap(limits: { _ in limit })
+        let key = text.id.map { WrapKey(id: $0, fill: text.fill, strict: text.strict, limit: limit) }
+        let wrapped = key.flatMap { memo?.wraps[$0] } ?? {
+            let wrapped = text.wrap(limits: { _ in limit })
+            if let key { memo?.wraps[key] = wrapped }
+            return wrapped
+        }()
         let extent = CGSize(width: wrapped.widest * scale, height: (CGFloat(wrapped.lines.count - 1) * lineHeightEm + inkHeightEm) * size)
         return Fit(size: size, lines: wrapped.lines, extent: extent, vertical: false, split: wrapped.split)
     }
@@ -2857,7 +2869,8 @@ enum PipelineLayout {
     private static func measured(_ block: PipelineBlock) -> MeasuredText {
         let text = displayText(PipelineTranslationLengthCap.capped(block.translation ?? "", sourceText: block.sourceText)), bold = isBold(block)
         if let cached = memo?.texts[text]?[bold] { return cached }
-        let measured = MeasuredText(text, font: font(size: referenceSize, bold: bold))
+        var measured = MeasuredText(text, font: font(size: referenceSize, bold: bold))
+        measured.id = memo?.texts.values.reduce(0) { $0 + $1.count }
         memo?.texts[text, default: [:]][bold] = measured
         return measured
     }
@@ -3426,10 +3439,14 @@ extension PipelineLayout {
         guard !item.vertical, !item.lines.isEmpty else { return [item.frame] }
         let size = item.fontPixels, stroke = strokeWidth(for: block, fontPixels: size)
         let leading = item.leading ?? (block.role == .narration)
-        let font = font(size: size, bold: isBold(block))
+        let bold = isBold(block), font = font(size: size, bold: bold), memo = Self.memo
         return item.lines.enumerated().map { index, text in
-            let attributed = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
-            let width = CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(attributed), nil, nil, nil))
+            let width = memo?.lineWidths[text]?[size]?[bold] ?? {
+                let attributed = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+                let width = CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(attributed), nil, nil, nil))
+                memo?.lineWidths[text, default: [:]][size, default: [:]][bold] = width
+                return width
+            }()
             let top = item.frame.minY + stroke + CGFloat(index) * size * lineHeightEm
             let x = leading ? item.frame.minX + stroke : item.frame.midX - width / 2
             return CGRect(x: x - stroke, y: top - stroke, width: width + 2 * stroke, height: size * inkHeightEm + 2 * stroke)
@@ -3687,7 +3704,9 @@ extension PipelineLayout {
         let free = placed.indices.filter {
             placed[$0].angle == nil && block[$0].detectedBalloon == nil && !placed[$0].vertical && block[$0].vertical
         }
-        guard free.count >= 3, let art = ArtMap(image, page: page, text: blocks.filter(isPaintable).map(\.bounds)) else { return }
+        guard free.count >= 3 else { return }
+        // The page draw only once a row spreads wider than its columns.
+        lazy var map = ArtMap(image, page: page, text: blocks.filter(isPaintable).map(\.bounds))
         var seen = Set<Int>()
         var groups: [[Int]] = []
         for index in free where !seen.contains(index) {
@@ -3709,6 +3728,7 @@ extension PipelineLayout {
             let sources = row.map { block[$0].bounds }
             let span = (sources.map(\.minX).min()! - em, sources.map(\.maxX).max()! + em)
             guard right - left > span.1 - span.0 + 0.5 else { continue }
+            guard let art = map else { return }
             let order = row.sorted { block[$0].bounds.midX < block[$1].bounds.midX }
             var trial = placed
             func narrow(_ member: Int, width: CGFloat, centre: CGFloat) {

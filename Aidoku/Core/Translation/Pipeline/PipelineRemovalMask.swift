@@ -311,7 +311,8 @@ enum PipelineRemovalMask {
                 return (i0, min(i0 + 1, m - 1), c - Float(i0))
             }
         }
-        let ys = axis(h, ph), xs = axis(w, pw)
+        // Read once: the tuning global costs an exclusivity check per gated pixel.
+        let ys = axis(h, ph), xs = axis(w, pw), threshold = Self.threshold
         var mask = [UInt8](repeating: 0, count: frame.pixels)
         var probability = [UInt16](repeating: 0, count: keepsProbability ? frame.pixels : 0)
         coarse.withUnsafeBufferPointer { coarseBuffer in

@@ -21,19 +21,21 @@ extension PipelineStyle {
         // Blocks are independent; measure them concurrently.
         let results = UnsafeMutableBufferPointer<PipelineStyleEstimator.BlockAnalysis?>.allocate(capacity: blocks.count)
         results.initialize(repeating: nil)
-        // Deinitialize first: deallocate alone would leak every analysis (crop planes) per call.
-        defer { results.deinitialize(); results.deallocate() }
         DispatchQueue.concurrentPerform(iterations: blocks.count) { index in
             results[index] = PipelineStyleEstimator.analyze(page.image, block: blocks[index], font: fonts[index], raster: raster)
         }
         var analyses = Array(results)
+        // Deinitialize first: deallocate alone would leak every analysis (crop planes) per call.
+        results.deinitialize(); results.deallocate()
         let styles = PipelineStyleConsistency.unify(PipelineStyleEstimator.decide(&analyses, fonts: fonts),
                                               characters: blocks.map { $0.sourceText.unicodeScalars.count })
+        // The crops are done: freed before the bold pass draws its own (S7 runs alongside).
+        let measured = analyses.map { $0 != nil }
+        analyses = []
         // Layout reads the corrected size; the colour measurement above keeps the geometric one.
         let layoutFonts = PipelineFontCorrection.corrected(sizing, fonts: fonts, groups: groups, image: page.image,
                                                          raster: raster)
         // Bold: ridge width of the fill body / layout font and its line cover (`boldMeasure`).
-        let measured = analyses.map { $0 != nil }
         let bold = UnsafeMutableBufferPointer<Bool>.allocate(capacity: blocks.count)
         bold.initialize(repeating: false)
         defer { bold.deallocate() }
@@ -1089,10 +1091,10 @@ enum PipelineStyleEstimator {
         for k in keys { counts[pack(k), default: 0] += 1 }
         let total = Double(samples.count)
         var peaks: [(count: Int, packed: Int, key: (Int, Int, Int))] = []
-        var seen = Set<Int>()
-        for k in keys {
-            let packed = pack(k)
-            guard seen.insert(packed).inserted, let c = counts[packed], Double(c) >= peakMinimumShare * total else { continue }
+        // Each bin once; the sort below is a total order (packed keys are unique), so visiting order does not matter.
+        for (packed, c) in counts {
+            let k = unpack(packed)
+            guard Double(c) >= peakMinimumShare * total else { continue }
             var isPeak = true
             for a in -1...1 { for b in -1...1 { for d in -1...1 where (a, b, d) != (0, 0, 0) {
                 if let n = counts[pack((k.0 + a, k.1 + b, k.2 + d))], n > c { isPeak = false }

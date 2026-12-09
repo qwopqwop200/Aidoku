@@ -398,7 +398,8 @@ enum PipelineInpaint {
     }
 
     /// `restore` as canonical page bytes (see `PipelineAOTModel.restorePixels`).
-    static func restorePixels(_ source: PipelineRasterHandoff, mask: [UInt8], models: PipelineModels) async throws -> [UInt8] {
+    static func restorePixels(_ source: PipelineRasterHandoff, mask: [UInt8], models: PipelineModels,
+                              rank: @escaping @Sendable () -> Int = { 0 }) async throws -> [UInt8] {
         guard let (width, height) = source.size, mask.count == width * height else { throw PipelineAOTModel.Failure.maskSize }
         // The canvas is instance-free: building it before the hold keeps the instances on predictions.
         let canvas: PipelineAOTModel.Canvas?
@@ -410,7 +411,7 @@ enum PipelineInpaint {
             guard let raster = source.take() else { throw PipelineAOTModel.Failure.maskSize }
             return raster.rgba
         }
-        return try await models.inpainters().with { model in
+        return try await models.inpainters().with(rank: rank) { model in
             try await model.executor.run { try model.restorePixels(source, removal: mask, canvas: canvas) }
         }
     }
