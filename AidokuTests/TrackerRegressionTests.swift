@@ -83,7 +83,7 @@ struct TrackerRegressionTests {
             } else {
                 let api = BangumiApi()
                 await api.oauth.setTokens(old)
-                #expect(await api.update(subject: 42, update: .init(lastReadChapter: 5)))
+                try await api.update(subject: 42, update: .init(lastReadChapter: 5))
             }
             let snapshot = TrackerMutationReplay.state.snapshot()
             #expect(snapshot.writes == (initialStatus == 401 ? 2 : 1), "\(service)")
@@ -193,7 +193,7 @@ private final class TrackerMutationReplay: StubURLProtocol {
     }
     static let state = State()
     override class func canInit(with request: URLRequest) -> Bool {
-        ["api.myanimelist.net", "myanimelist.net", "shikimori.io", "api.bgm.tv", "bgm.tv"].contains(request.url?.host ?? "")
+        ["api.myanimelist.net", "myanimelist.net", "shikimori.io", "api.bgm.tv", "next.bgm.tv", "bgm.tv"].contains(request.url?.host ?? "")
     }
     override func startLoading() {
         guard let url = request.url else { return }

@@ -73,6 +73,10 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 #if AIDOKU_DEVELOPER_PERFORMANCE
         DeveloperAutoRead.startIfRequested()
 #endif
+
+        Task {
+            await YearInReviewManager.shared.generateIfAvailable()
+        }
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {

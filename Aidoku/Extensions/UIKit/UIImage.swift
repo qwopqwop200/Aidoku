@@ -45,7 +45,7 @@ extension UIImage {
                 viewController.present(alert, animated: true)
                 return
             }
-            let albumName = name ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Aidoku"
+            let albumName = name ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? NSLocalizedString("AIDOKU")
             do {
                 try await saveToPhotoLibrary(albumName: albumName, authorizationStatus: status)
             } catch {

@@ -19,6 +19,7 @@ struct SourceImageView: View {
     var downsampleWidth: CGFloat?
     var contentMode: ContentMode = .fill
     var placeholder = "MangaPlaceholder"
+    var animation: Animation? = .default
 
     @State private var imageRequest: ImageRequest?
     @State private var loadedRequestIdentity: [String]?
@@ -44,7 +45,7 @@ struct SourceImageView: View {
     var body: some View {
         LazyImage(
             request: resolvedImageRequest,
-            transaction: .init(animation: .default)
+            transaction: .init(animation: animation)
         ) { state in
             if state.imageContainer?.type == .gif, let data = state.imageContainer?.data {
                 GIFImage(
