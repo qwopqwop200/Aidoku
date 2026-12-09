@@ -171,12 +171,17 @@ enum PipelineLayout {
         let held = $holdDiverged.withValue(diverged) { place(blocks, pageSize: pageSize, hold: true) }
         guard diverged.raised else { return held }
         let plain = place(blocks, pageSize: pageSize, hold: false)
+        return gains(plain, held, keep: { !loneLetter($1) || loneLetter($0) }) ? held : plain
+    }
+
+    /// `trial` sets the blocks `plain` does, none smaller, each passing `keep(before, after)`, and (`larger`) one larger.
+    private static func gains(_ plain: [PipelinePlacedText], _ trial: [PipelinePlacedText], larger: Bool = true,
+                              keep: (PipelinePlacedText, PipelinePlacedText) -> Bool = { _, _ in true }) -> Bool {
         let before = Dictionary(plain.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
-        let after = Dictionary(held.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
-        guard before.keys.sorted() == after.keys.sorted(),
-              before.allSatisfy({ after[$0.key]!.fontPixels >= $0.value.fontPixels - 0.01 && (!loneLetter(after[$0.key]!) || loneLetter($0.value)) }),
-              before.contains(where: { after[$0.key]!.fontPixels > $0.value.fontPixels + 0.01 }) else { return plain }
-        return held
+        let after = Dictionary(trial.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
+        return before.keys.sorted() == after.keys.sorted()
+            && before.allSatisfy { after[$0.key]!.fontPixels >= $0.value.fontPixels - 0.01 && keep($0.value, after[$0.key]!) }
+            && (!larger || before.contains { after[$0.key]!.fontPixels > $0.value.fontPixels + 0.01 })
     }
 
     private static func place(_ blocks: [PipelineBlock], pageSize: CGSize, hold: Bool) -> [PipelinePlacedText] {
@@ -212,12 +217,8 @@ enum PipelineLayout {
         }
         guard widened != blocks else { return plain }
         let wide = settle(widened, pageSize: pageSize, hold: hold)
-        let after = Dictionary(wide.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
-        guard before.keys.sorted() == after.keys.sorted(), before.allSatisfy({ after[$0.key]! >= $0.value.fontPixels - 0.01 }),
-              before.contains(where: { after[$0.key]! > $0.value.fontPixels + 0.01 }) else { return plain }
         // Nor where a block breaks off a one-letter line it did not have (page 0502: 54 px left two balloons a lone syllable).
-        let lone = { (item: PipelinePlacedText) in item.lines.count >= 2 && item.lines.contains { $0.filter { $0 != " " }.count < 2 } }
-        if wide.contains(where: { item in lone(item) && !(before[item.blockID].map(lone) ?? false) }) { return plain }
+        guard gains(plain, wide, keep: { !loneLetter($1) || loneLetter($0) }) else { return plain }
         // Nor where text outside a box comes within 0.5 em of another block's box it kept clear of (page 0746).
         let boxes = widened.compactMap(\.detectedBalloon)
         for item in wide {
@@ -230,23 +231,27 @@ enum PipelineLayout {
     }
 
     private static func settle(_ blocks: [PipelineBlock], pageSize: CGSize, hold: Bool) -> [PipelinePlacedText] {
-        // Family members splitting words (`splitGain`) are kept only where some block ends larger and none smaller, frames
-        // level before stay level (page 0169: one taller column rose off its row) and no block gains more than one line
+        // Family members splitting words (`splitGain`) are kept only where some block ends larger and none smaller, a row
+        // stays level (`drifts`, page 0169: one taller column rose off its row) and no block gains more than one line
         // (pages 0267, 0355: split into a column of two-letter lines).
         // The relieved run first: it matches the plain run unless `relief` changed a fit, so then it is the plain run.
         let diverged = Diverged()
         let relieved = $reliefDiverged.withValue(diverged) { place(blocks, pageSize: pageSize, relief: true, hold: hold) }
         guard diverged.raised else { return relieved }
         let plain = place(blocks, pageSize: pageSize, relief: false, hold: hold)
-        let before = Dictionary(plain.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
-        let after = Dictionary(relieved.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
-        guard before.keys.sorted() == after.keys.sorted(),
-              before.allSatisfy({ after[$0.key]!.fontPixels >= $0.value.fontPixels - 0.01 && after[$0.key]!.lines.count <= $0.value.lines.count + 1 }),
-              before.contains(where: { after[$0.key]!.fontPixels > $0.value.fontPixels + 0.01 }) else { return plain }
-        for a in plain { for b in plain where a.blockID < b.blockID && abs(a.frame.minY - b.frame.minY) < 0.5 {
-            if abs(after[a.blockID]!.frame.minY - after[b.blockID]!.frame.minY) >= 0.5 { return plain }
+        return gains(plain, relieved, keep: { $1.lines.count <= $0.lines.count + 1 }) && !drifts(plain, relieved) ? relieved : plain
+    }
+
+    /// Same-size frames sharing a top in `plain` drift 1 em or more apart in `grown` (page 0830: a row of columns, one
+    /// pushed 1.8 em under a neighbour; page 0124 drifts 2 px).
+    private static func drifts(_ plain: [PipelinePlacedText], _ grown: [PipelinePlacedText]) -> Bool {
+        let tops = Dictionary(grown.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
+        for a in plain.indices { for b in plain.indices where b > a && abs(plain[a].fontPixels - plain[b].fontPixels) < 0.01
+            && abs(plain[a].frame.minY - plain[b].frame.minY) < 0.5 {
+            guard let x = tops[plain[a].blockID], let y = tops[plain[b].blockID] else { continue }
+            if abs(x.frame.minY - y.frame.minY) >= max(x.fontPixels, y.fontPixels) { return true }
         } }
-        return relieved
+        return false
     }
 
     private static func place(_ blocks: [PipelineBlock], pageSize: CGSize, relief: Bool, hold: Bool) -> [PipelinePlacedText] {
@@ -260,26 +265,13 @@ enum PipelineLayout {
         let filled = place(blocks, pageSize: pageSize, fills: candidates, candidates: &unused, relief: relief, hold: hold)
         let before = Dictionary(plain.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
         let after = Dictionary(filled.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
-        // Nor where same-size frames sharing a top drift 1 em or more apart (page 0830: a row of columns, one pushed
-        // 1.8 em under a neighbour; page 0124 drifts 2 px).
-        func breaks(_ grown: [PipelinePlacedText]) -> Bool {
-            let tops = Dictionary(grown.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
-            for a in plain.indices { for b in plain.indices where b > a && abs(plain[a].fontPixels - plain[b].fontPixels) < 0.01
-                && abs(plain[a].frame.minY - plain[b].frame.minY) < 0.5 {
-                guard let x = tops[plain[a].blockID], let y = tops[plain[b].blockID] else { continue }
-                if abs(x.frame.minY - y.frame.minY) >= max(x.fontPixels, y.fontPixels) { return true }
-            } }
-            return false
-        }
-        guard before.keys.sorted() == after.keys.sorted(), before.allSatisfy({ after[$0.key]! >= $0.value - 0.01 }),
-              !breaks(filled) else { return plain }
+        // Nor where a row drifts apart (`drifts`).
+        guard gains(plain, filled, larger: false), !drifts(plain, filled) else { return plain }
         let grown = candidates.filter { id in after[id].map { $0 >= (before[id] ?? .infinity) * 1.05 } ?? false }
         guard !grown.isEmpty else { return plain }
         if grown == candidates { return filled }
         let kept = place(blocks, pageSize: pageSize, fills: grown, candidates: &unused, relief: relief, hold: hold)
-        let sizes = Dictionary(kept.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
-        return sizes.keys.sorted() == before.keys.sorted() && before.allSatisfy({ sizes[$0.key]! >= $0.value - 0.01 })
-            && !breaks(kept) ? kept : plain
+        return gains(plain, kept, larger: false) && !drifts(plain, kept) ? kept : plain
     }
 
     // A short word `oneWord` sets at its family's size past a narrow balloon does not hold the family down (page 0310: a
@@ -297,13 +289,13 @@ enum PipelineLayout {
         let before = Dictionary(plain.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
         var ceilings: [Int: CGFloat] = [:]
         for attempt in 0..<3 {
+            guard gains(plain, trial, larger: false) else { break }
             let after = Dictionary(trial.map { ($0.blockID, $0.fontPixels) }, uniquingKeysWith: { a, _ in a })
-            guard after.keys.sorted() == before.keys.sorted(), before.allSatisfy({ after[$0.key]! >= $0.value - 0.01 }) else { break }
             let split = cohorts.map { $0.filter { before[$0] != nil } }.filter { ids in
                 Set(ids.map { (before[$0]! * 4).rounded() }).count == 1 && Set(ids.map { (after[$0]! * 4).rounded() }).count > 1
             }
             if split.isEmpty {
-                guard before.contains(where: { after[$0.key]! > $0.value + 0.01 }) else { break }
+                guard gains(plain, trial) else { break }
                 candidates = found
                 return trial
             }
@@ -869,7 +861,6 @@ enum PipelineLayout {
             func overhang(_ frame: CGRect) -> CGFloat {
                 max(frame.maxX - rows.centre, rows.centre - frame.minX) - rows.halfWidth(frame.minY, frame.maxY)
             }
-            func fits(_ frame: CGRect) -> Bool { overhang(frame) <= 0.5 }
             // Only 0.75 em or more past the spans (pass pages run up to 0.67 em past and read fine).
             guard overhang(current.frame) >= 0.75 * em else { continue }
             let others = placed.indices.filter { $0 != index }.map { placed[$0].bounds }
@@ -877,7 +868,7 @@ enum PipelineLayout {
             let candidates = (1...12).flatMap { [CGFloat($0) * step, -CGFloat($0) * step] }
             for dy in candidates {
                 let frame = current.frame.offsetBy(dx: 0, dy: dy)
-                guard fits(frame), page.contains(frame.insetBy(dx: 0.5, dy: 0.5)), !intersectsAny(frame, others) else { continue }
+                guard overhang(frame) <= 0.5, page.contains(frame.insetBy(dx: 0.5, dy: 0.5)), !intersectsAny(frame, others) else { continue }
                 placed[index].frame = frame
                 break
             }
@@ -916,8 +907,7 @@ enum PipelineLayout {
             let block = blocks[index], current = placed[index]
             let words = texts[index].paragraphs.joined()
             guard block.detectedBalloon == nil, block.vertical, block.lines.count >= 2, !current.vertical, current.angle == nil,
-                  current.lines.count == 1, words.count == 1, let word = words.first, word.characters.count >= splitWordLength
-            else { continue }
+                  current.lines.count == 1, words.count == 1, words.first?.characters.count ?? 0 >= splitWordLength else { continue }
             let size = current.fontPixels, stroke = strokeWidth(for: block, fontPixels: size)
             let wordWidth = texts[index].widestWord * size / referenceSize
             let fit = horizontalFit(texts[index], size: size, width: wordWidth / CGFloat(block.lines.count) + 0.5 * size)
@@ -1285,7 +1275,8 @@ enum PipelineLayout {
             let rest = placed.indices.filter { !row.contains($0) }
             let others = rest.map { placed[$0].bounds }
             // Outside balloons: the band's free run, `sideGap` clear of the rest.
-            var left = ((blocks[row[0]].panel ?? page).intersection(page)).minX, right = ((blocks[row[0]].panel ?? page).intersection(page)).maxX
+            let panel = (blocks[row[0]].panel ?? page).intersection(page)
+            var left = panel.minX, right = panel.maxX
             var blocked = false
             let obstacles = (others + rest.map { blocks[$0].bounds } + rest.compactMap { blocks[$0].detectedBalloon })
                 .map { $0.insetBy(dx: -clearance, dy: 0) }
@@ -1315,36 +1306,26 @@ enum PipelineLayout {
                 for i in row.indices.dropLast().reversed() { high[i] = min(high[i], high[i + 1] - widths[i] - gaps[i]) }
                 return row.indices.allSatisfy({ low[$0] <= high[$0] + 0.01 }) ? (low, high) : nil
             }
-            // Each member's wider wraps, narrowest first, each with fewer lines than the one before.
+            // Each member's wider wraps, narrowest first, each wider, shorter and of fewer lines than the one before:
+            // whole words, then, for a column `splitColumn` em tall or more with a word split already (page 0826:
+            // 14 lines, 16.5 em, of a column 4 letters wide), wider ones that split it too.
             let options: [[(width: CGFloat, height: CGFloat, lines: [String])]] = row.map { index in
                 let current = placed[index], size = current.fontPixels
                 let stroke = strokeWidth(for: blocks[index], fontPixels: size)
+                let splits = current.frame.height >= splitColumn * size
+                    && horizontalFit(texts[index], size: size, width: current.frame.width - 2 * stroke).split
                 var found: [(width: CGFloat, height: CGFloat, lines: [String])] = []
-                var width = current.frame.width, count = current.lines.count
-                while width + size / 4 <= max(current.frame.width, rowLineCap * size), count > 1 {
-                    width += size / 4
-                    let fit = horizontalFit(texts[index], size: size, width: width - 2 * stroke)
-                    guard !fit.split, fit.lines.count < count else { continue }
-                    let height = fit.extent.height + 2 * stroke
-                    guard height < current.frame.height - 0.5 else { continue }
-                    found.append((max(current.frame.width, fit.extent.width + 2 * stroke), height, fit.lines))
-                    count = fit.lines.count
-                }
-                // A column `splitColumn` em tall or more with a word split already (page 0826: 14 lines, 16.5 em, of a
-                // column 4 letters wide): after the whole-word wraps, wider ones that split it too, with fewer lines.
-                guard current.frame.height >= splitColumn * size,
-                      horizontalFit(texts[index], size: size, width: current.frame.width - 2 * stroke).split else { return found }
-                var wider = found.last?.width ?? current.frame.width
-                width = wider
-                while width + size / 4 <= max(current.frame.width, rowLineCap * size), count > 1 {
-                    width += size / 4
-                    let fit = horizontalFit(texts[index], size: size, width: width - 2 * stroke)
-                    guard fit.lines.count < count else { continue }
-                    let height = fit.extent.height + 2 * stroke
-                    guard height < (found.last?.height ?? current.frame.height) - 0.5 else { continue }
-                    wider = max(wider, fit.extent.width + 2 * stroke)
-                    found.append((wider, height, fit.lines))
-                    count = fit.lines.count
+                for split in splits ? [false, true] : [false] {
+                    var width = found.last?.width ?? current.frame.width
+                    while width + size / 4 <= max(current.frame.width, rowLineCap * size) {
+                        let last = found.last ?? (width: current.frame.width, height: current.frame.height, lines: current.lines)
+                        guard last.lines.count > 1 else { break }
+                        width += size / 4
+                        let fit = horizontalFit(texts[index], size: size, width: width - 2 * stroke)
+                        let height = fit.extent.height + 2 * stroke
+                        guard split || !fit.split, fit.lines.count < last.lines.count, height < last.height - 0.5 else { continue }
+                        found.append((max(last.width, fit.extent.width + 2 * stroke), height, fit.lines))
+                    }
                 }
                 return found
             }
@@ -1555,11 +1536,7 @@ enum PipelineLayout {
                     level.origin.y = current.frame.minY
                     if page.contains(level.insetBy(dx: 0.5, dy: 0.5)), !crowds(level), holds(level) { frame = level }
                 }
-                // Rows set on one line run at most 0.4 em past the detected balloon's width (page 0735: 367 px in 341,
-                // 0.45 em; pages 0008, 0435, 0642 run 0.2 to 0.31 em past and pass).
-                let within = fit.lines.count > 1
-                    || block.detectedBalloon.map { frame.width <= $0.width + 0.4 * current.fontPixels } ?? true
-                if page.contains(frame.insetBy(dx: 0.5, dy: 0.5)), !crowds(frame), holds(frame), within {
+                if page.contains(frame.insetBy(dx: 0.5, dy: 0.5)), !crowds(frame), holds(frame) {
                     placed[index].frame = frame
                     placed[index].lines = fit.lines
                     continue
@@ -1576,10 +1553,9 @@ enum PipelineLayout {
             // Free text alone on its rows re-wraps only where `keepOffEdge` will not shove it back off the page edge
             // (page 0475: a column inside its white ground widened to the right edge, then pushed 30 px left over the art).
             let alone = !others.contains { min($0.maxY, current.frame.maxY) > max($0.minY, current.frame.minY) }
+            let edges = inner(page, source: block.bounds, em: current.fontPixels).insetBy(dx: -0.5, dy: -0.5)
             func onPage(_ frame: CGRect) -> Bool {
-                block.detectedBalloon != nil || !alone || !page.contains(current.frame.insetBy(dx: -0.5, dy: -0.5))
-                    || inner(page, source: block.bounds, em: current.fontPixels).insetBy(dx: -0.5, dy: -0.5).contains(frame)
-                    || !inner(page, source: block.bounds, em: current.fontPixels).insetBy(dx: -0.5, dy: -0.5).contains(current.frame)
+                block.detectedBalloon != nil || !alone || edges.contains(frame) || !edges.contains(current.frame)
             }
             if !late, let frame = clear(start), box.insetBy(dx: -1, dy: -1).contains(frame), holds(frame), onPage(frame) {
                 placed[index].frame = frame
@@ -2534,7 +2510,6 @@ enum PipelineLayout {
                 pendingOpen = nil
                 let numeric = result.last.map { last in
                     last.allSatisfy { $0.isNumber || ",.%$".contains($0) } && word.count <= 3
-                        && !word.contains { closing.contains($0) || ellipses.contains($0) }
                 } ?? false
                 if let last = result.last,
                    numeric || word.allSatisfy({ closing.contains($0) || ellipses.contains($0) || suffixMarks.contains($0) }) {
@@ -2635,8 +2610,8 @@ enum PipelineLayout {
                         continue
                     }
                     // Korean phrase coupling: carry the previous word down when the pair fits a line.
-                    if strict, word.couplesPrevious, let previous = last, current != previous.text,
-                       current.hasSuffix(" " + previous.text), previous.width + spaceWidth + word.width <= limit(lines.count + 1) {
+                    if strict, word.couplesPrevious, let previous = last, current.hasSuffix(" " + previous.text),
+                       previous.width + spaceWidth + word.width <= limit(lines.count + 1) {
                         current = lastStart
                         width = lastStartWidth
                         flush()
@@ -2908,9 +2883,15 @@ enum PipelineLayout {
         // so a family re-fit below the cap keeps the box its first fit had.
         var maximum = min(cap, limit ?? cap)
         let target = targetBox(block, page: page, source: source, obstacles: obstacles)
+        // Lettering 0.75 of its detected balloon's width or more stays within that width: its spill runs up and down
+        // only, its row-span lines no wider (page 0385: 179 px in 139).
+        let held = block.detectedBalloon.flatMap { source >= 0.75 * $0.width ? $0 : nil }
 
         func strokeInset(_ size: CGFloat) -> CGFloat { strokeWidth(for: block, fontPixels: size) }
-        func lone(_ fit: Fit) -> Bool { fit.lines.count >= 2 && fit.lines.contains { $0.filter { $0 != " " }.count < 2 } }
+        func oneLetter(_ fit: Fit) -> Bool { fit.lines.contains { $0.filter { $0 != " " }.count < 2 } }
+        func lone(_ fit: Fit) -> Bool { fit.lines.count >= 2 && oneLetter(fit) }
+        // A fit that went vertical or cut a word down to a one-letter line reads as a column.
+        func columnLike(_ fit: Fit) -> Bool { fit.vertical || fit.split && oneLetter(fit) }
         var loose = text
         loose.strict = false
         var active = text
@@ -3005,16 +2986,14 @@ enum PipelineLayout {
         // stopping at other sources, balloons and frames, inside the panel; it grows at most to the source size.
         // A fit that went vertical or cut a word to one letter spills at most `spillShare` of the balloon's width
         // a side (page 0078: a 235 px title spilled 134 px a side once its column was set flat).
-        let columnLike = chosen.map { $0.vertical || ($0.split && $0.lines.contains { $0.filter { $0 != " " }.count < 2 }) } ?? false
-        let spill = !allowed ? 0 : columnLike ? min(PipelineTuning.current.layoutBalloonSpill * source,
+        let spill = !allowed ? 0 : chosen.map(columnLike) == true ? min(PipelineTuning.current.layoutBalloonSpill * source,
                                                     spillShare * (block.detectedBalloon?.width ?? .greatestFiniteMagnitude))
             : PipelineTuning.current.layoutBalloonSpill * source
         if spill > 0, block.balloon != nil, box == start, let small = chosen, small.size < min(maximum, source) - 0.5 {
             let wide = start.insetBy(dx: -spill, dy: -spill).intersection(block.panel.map { $0.union(start) } ?? page)
                 .intersection(page)
             var grown = clipExpansion(original: start, expanded: wide, obstacles: obstacles + placedFrames + balloons)
-            // Lettering 0.75 of its detected balloon's width or more spills up and down only (page 0385: 179 px in 139).
-            if let det = block.detectedBalloon, source >= 0.75 * det.width {
+            if let det = held {
                 grown = CGRect(x: max(grown.minX, det.minX), y: grown.minY, width: max(start.width, min(grown.maxX, det.maxX) - max(grown.minX, det.minX)), height: grown.height)
             }
             let kept = (maximum, active)
@@ -3022,7 +3001,7 @@ enum PipelineLayout {
             if grown.width > start.width + 0.5 || grown.height > start.height + 0.5,
                let found = fit(in: grown), found.size > small.size + 0.5,
                found.lines.count <= small.lines.count || small.vertical && !found.vertical
-                   && !found.lines.contains(where: { $0.filter { $0 != " " }.count < 2 }) {
+                   && !oneLetter(found) {
                 chosen = found
                 box = grown
             } else {
@@ -3045,8 +3024,7 @@ enum PipelineLayout {
         // 1.3x its size over the art beside its paper (page 0296: 280 px, 563 x 1229).
         let title = source >= titleShare * page.width && block.bounds.height >= 2 * block.bounds.width
         let keepColumn = block.vertical && block.detectedBalloon == nil && block.lines.count == 1
-            && (strip || title || (block.keepsColumn == true && (block.bounds.height >= columnAspect * block.bounds.width
-                || source >= titleShare * page.width && block.bounds.height >= 3 * block.bounds.width)))
+            && (strip || title || block.keepsColumn == true && block.bounds.height >= columnAspect * block.bounds.width)
         var columnLean: CGFloat = 0
         if keepColumn {
             // A title column keeps its source's run (page 0296: run down the panel it reached the art under its paper).
@@ -3080,8 +3058,7 @@ enum PipelineLayout {
             }
         }
         // Also a horizontal fit that cut a word down to a one-letter line (page 0829: 3, 1, 3 letters).
-        if let column = chosen, !(keepColumn && column.vertical), column.vertical
-            || (column.split && column.lines.contains { $0.filter { $0 != " " }.count < 2 }) {
+        if let column = chosen, !(keepColumn && column.vertical), columnLike(column) {
             // A panel under `narrowPanel` source em wide (a thin strip) does not hold the lines in (page 0146: 58 px).
             let panel = block.panel.flatMap { $0.width >= narrowPanel * source ? $0.union(box) : nil } ?? page
             let wide = box.insetBy(dx: -horizontalReach * source, dy: 0).intersection(panel)
@@ -3106,8 +3083,6 @@ enum PipelineLayout {
         var fitted: Fit
         if let chosen {
             fitted = compact(chosen, text: active, box: box, stroke: strokeInset(chosen.size), sourceHeight: block.bounds.height)
-            // Compaction keeps a flattened column's two-letter lines.
-            if flattened, fitted.lines.contains(where: { $0.filter { $0 != " " }.count < 2 }) { fitted = chosen }
         } else {
             // Floor size, allowed to overflow the grown box vertically.
             let inset = strokeInset(floorPixels)
@@ -3153,12 +3128,10 @@ enum PipelineLayout {
                     (maximum, active) = kept
                 }
             }
-            // Lettering 0.75 of its detected balloon's width or more stays within that width (page 0385: 174 px in 139).
-            let held = block.detectedBalloon.flatMap { source >= 0.75 * $0.width ? $0.width : nil }
             // A split-word re-fit leaves no one-letter line its fit did not have (page 0260: a narrow top row held one letter).
             func probe(_ size: CGFloat) -> (fit: Fit, top: CGFloat)? {
                 spanFit(active, size: size, rows: rows, centreY: anchor.y, stroke: strokeInset(size), whole: whole || unsplit)
-                    .flatMap { held == nil || $0.fit.extent.width + 2 * strokeInset(size) <= held! + 0.5 ? $0 : nil }
+                    .flatMap { held == nil || $0.fit.extent.width + 2 * strokeInset(size) <= held!.width + 0.5 ? $0 : nil }
                     .flatMap { splitWords && lone($0.fit) && !lone(fitted) ? nil : $0 }
             }
             if let size = NativeTranslationFontFitSearch.largestFitting(minimum: fitted.size * (unsplit ? rescue : 1.03), maximum: maximum,
@@ -3546,28 +3519,6 @@ extension PipelineLayout {
                 guard next < size else { break }
                 size = next
             }
-            // Free text on a shared top line with text whose source starts level with it (within 0.1 em, under 2 em apart)
-            // re-wraps narrower on that line, about its centre, rather than move off it (page 0305: a caption lifted 0.6 em
-            // off the line it shared with the caption beside it).
-            // Lines of three or more are left to the shared-top restore in `place`, which needs a majority.
-            if own == nil, !current.vertical, placed.indices.filter({ other in
-                other != index && !placed[other].vertical && abs(placed[other].frame.minY - current.frame.minY) < 0.5
-            }).count == 1, placed.indices.contains(where: { other in
-                let em = min(current.fontPixels, placed[other].fontPixels)
-                return other != index && !placed[other].vertical && abs(placed[other].frame.minY - current.frame.minY) < 0.5
-                    && abs(blocks[other].bounds.minY - block.bounds.minY) <= 0.1 * em
-                    && max(blocks[other].bounds.minX, block.bounds.minX) - min(blocks[other].bounds.maxX, block.bounds.maxX) <= 2 * em
-            }) {
-                let stroke = strokeWidth(for: block, fontPixels: current.fontPixels)
-                let inner = current.frame.width - 2 * stroke
-                let narrower = ([0.9, 0.8, 0.7, 0.6, 0.5] as [CGFloat]).compactMap { share -> PipelinePlacedText? in
-                    let fit = horizontalFit(texts[index], size: current.fontPixels, width: inner * share)
-                    guard fit.lines.count == 1 || fit.lines.allSatisfy({ $0.filter { $0 != " " }.count >= 2 }) else { return nil }
-                    let width = fit.extent.width + 2 * stroke, height = fit.extent.height + 2 * stroke
-                    return item(fit, CGRect(x: current.frame.midX - width / 2, y: current.frame.minY, width: width, height: height))
-                }
-                if abs(placed[index].frame.minY - current.frame.minY) >= 0.5, let found = narrower.first(where: accepted) { placed[index] = found }
-            }
         }
     }
 }
@@ -3754,35 +3705,24 @@ extension PipelineLayout {
                 for member in members { trial[member].frame.origin = CGPoint(x: x, y: y); x += trial[member].frame.width + gap }
             }
             // One tier: the row slides into the ground; too wide, the widest line re-wraps narrower (no split words)
-            // until the row fits or no line narrows. The band grows to the lines' bottom (three tries).
-            var single: [PipelinePlacedText]?
-            var bottom = frames.map(\.maxY).max()!
-            for _ in 0..<3 {
-                trial = placed
-                guard let g = groundAt(top, bottom) else { break }
-                let width = right - left
-                if width <= g.1 - g.0 {
-                    let shift = min(max(left, g.0), g.1 - width) - left
-                    for member in row { trial[member].frame.origin.x += shift }
-                } else {
-                    var stuck = Set<Int>()
-                    while extent(row) > g.1 - g.0, let widest = row.filter({ !stuck.contains($0) }).max(by: { trial[$0].frame.width < trial[$1].frame.width }) {
-                        let was = trial[widest]
-                        var request = was.frame.width - 0.25 * em
-                        repeat { narrow(widest, width: request, centre: 0); request -= 0.25 * em }
-                        while trial[widest].frame.width > was.frame.width - 0.5 && request >= 2 * em
-                        if trial[widest].frame.width > was.frame.width - 0.5 { trial[widest] = was; stuck.insert(widest) }
-                        if trial[widest].frame.width < 2 * em { stuck.insert(widest) }
-                    }
-                    pack(order, ground: g, y: top)
+            // until the row fits or no line narrows.
+            guard let g = groundAt(top, frames.map(\.maxY).max()!) else { continue }
+            let width = right - left
+            if width <= g.1 - g.0 {
+                let shift = min(max(left, g.0), g.1 - width) - left
+                for member in row { trial[member].frame.origin.x += shift }
+            } else {
+                var stuck = Set<Int>()
+                while extent(row) > g.1 - g.0, let widest = row.filter({ !stuck.contains($0) }).max(by: { trial[$0].frame.width < trial[$1].frame.width }) {
+                    let was = trial[widest]
+                    var request = was.frame.width - 0.25 * em
+                    repeat { narrow(widest, width: request, centre: 0); request -= 0.25 * em }
+                    while trial[widest].frame.width > was.frame.width - 0.5 && request >= 2 * em
+                    if trial[widest].frame.width > was.frame.width - 0.5 { trial[widest] = was; stuck.insert(widest) }
+                    if trial[widest].frame.width < 2 * em { stuck.insert(widest) }
                 }
-                single = trial
-                let reach = row.map { trial[$0].frame.maxY }.max()!
-                if reach <= bottom + 0.5 { break }
-                bottom = reach
+                pack(order, ground: g, y: top)
             }
-            guard let single else { continue }
-            trial = single
             let before = row.map { art.ink(placed[$0].bounds) }.reduce(0, +) / (em * em)
             let after = row.map { art.ink(trial[$0].bounds) }.reduce(0, +) / (em * em)
             let others = placed.indices.filter { !row.contains($0) }.map { placed[$0].bounds }

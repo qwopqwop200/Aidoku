@@ -23,8 +23,7 @@ enum PipelineLineAssembly {
     /// RF text regions at or above this score feed the shared-text-region feature.
     static let textMinimumScore: Float = 0.3
 
-    /// Candidate gate: thickness ratio, along gap and cross overlap (thinner thicknesses), along overlap
-    /// (shorter length) and `length * gateAspect >= thickness`.
+    /// Candidate gate limits (`bestAxis`), looser than the hand rule's.
     static let gateRatio: CGFloat = 5
     static let gateGap: CGFloat = 3
     static let gateOverlap: CGFloat = 0.3
@@ -55,7 +54,7 @@ enum PipelineLineAssembly {
         // A merge keeps the lower id; admissible pairs are cached and only the merged item's are
         // rescored, giving the quadratic rescan's (1 - p, i, j) choice.
         var items = lines.map {
-            Item(line: $0, box: $0.bounds, owner: owner($0.bounds, balloons),
+            Item(line: $0, owner: owner($0.bounds, balloons),
                  flags: [$0.vertical], scores: [Double($0.detectionScore)])
         }
         var alive = [Bool](repeating: true, count: items.count)
@@ -72,13 +71,13 @@ enum PipelineLineAssembly {
         while var best = pairs.first {
             for pair in pairs.dropFirst() where pair.precedes(best) { best = pair }
             let a = items[best.i], b = items[best.j]
-            let box = a.box.union(b.box)
+            let box = a.line.bounds.union(b.line.bounds)
             var merged = a.line
             merged.polygon = PipelineRemovalMask.corners(box)
             merged.bounds = box
             merged.vertical = box.height >= box.width
             merged.detectionScore = max(a.line.detectionScore, b.line.detectionScore)
-            items[best.i] = Item(line: merged, box: box, owner: owner(box, balloons),
+            items[best.i] = Item(line: merged, owner: owner(box, balloons),
                                  flags: a.flags + b.flags, scores: a.scores + b.scores)
             alive[best.j] = false
             pairs.removeAll { $0.i == best.i || $0.j == best.i || $0.i == best.j || $0.j == best.j }
@@ -101,7 +100,6 @@ enum PipelineLineAssembly {
 
     private struct Item {
         var line: PipelineLine
-        var box: CGRect
         var owner: Int?
         /// Detector `vertical` flags and scores of the fragments joined so far.
         var flags: [Bool]
@@ -118,30 +116,46 @@ enum PipelineLineAssembly {
         return 1 / (1 + exp(-z))
     }
 
+    /// Pair geometry on one axis: thicknesses, lengths, cross overlap and along gap.
+    private struct Axis {
+        let vertical: Bool
+        let tA, tB, lA, lB, co, gap: CGFloat
+        var t: CGFloat { min(tA, tB) }
+        var normalizedGap: CGFloat { max(gap, 0) / t }
+
+        init(_ a: CGRect, _ b: CGRect, vertical: Bool) {
+            self.vertical = vertical
+            tA = vertical ? a.width : a.height
+            tB = vertical ? b.width : b.height
+            lA = vertical ? a.height : a.width
+            lB = vertical ? b.height : b.width
+            co = vertical ? min(a.maxX, b.maxX) - max(a.minX, b.minX) : min(a.maxY, b.maxY) - max(a.minY, b.minY)
+            gap = vertical ? max(a.minY, b.minY) - min(a.maxY, b.maxY) : max(a.minX, b.minX) - min(a.maxX, b.maxX)
+        }
+    }
+
+    /// The axis with the smallest normalized gap among those inside the limits (thickness ratio, along gap and
+    /// cross overlap in thinner thicknesses, along overlap in shorter lengths, `length * aspect >= thickness`).
+    private static func bestAxis(_ a: CGRect, _ b: CGRect, ratio: CGFloat, gap: CGFloat, overlap: CGFloat,
+                                 nesting: CGFloat, aspect: CGFloat) -> Axis? {
+        var best: Axis?
+        for vertical in [true, false] {
+            let g = Axis(a, b, vertical: vertical), t = g.t
+            guard t > 0, max(g.tA, g.tB) <= ratio * t, g.co >= overlap * t, g.gap <= gap * t,
+                  g.gap >= -nesting * min(g.lA, g.lB), g.lA * aspect >= g.tA, g.lB * aspect >= g.tB
+            else { continue }
+            if best.map({ g.normalizedGap < $0.normalizedGap }) ?? true { best = g }
+        }
+        return best
+    }
+
     /// The model's features on the gate axis with the smallest normalized gap: axis, thickness ratio, gap,
     /// cross overlap and offset, lengths, detector-flag agreement, scores, balloon relation, shared RF text
     /// region, the hand rule, fragment count, merged aspect and along overlap.
     private static func features(_ x: Item, _ y: Item, _ balloons: [CGRect], _ texts: [CGRect]) -> [Double]? {
-        let a = x.box, b = y.box
-        var best: (n: CGFloat, vertical: Bool, t: CGFloat, tA: CGFloat, tB: CGFloat,
-                   lA: CGFloat, lB: CGFloat, co: CGFloat, gap: CGFloat)?
-        for vertical in [true, false] {
-            let tA = vertical ? a.width : a.height, tB = vertical ? b.width : b.height
-            let lA = vertical ? a.height : a.width, lB = vertical ? b.height : b.width
-            let co = vertical
-                ? min(a.maxX, b.maxX) - max(a.minX, b.minX)
-                : min(a.maxY, b.maxY) - max(a.minY, b.minY)
-            let gap = vertical
-                ? max(a.minY, b.minY) - min(a.maxY, b.maxY)
-                : max(a.minX, b.minX) - min(a.maxX, b.maxX)
-            let t = min(tA, tB)
-            guard t > 0, max(tA, tB) <= gateRatio * t, co >= gateOverlap * t, gap <= gateGap * t,
-                  gap >= -gateNesting * min(lA, lB), lA * gateAspect >= tA, lB * gateAspect >= tB
-            else { continue }
-            let n = max(gap, 0) / t
-            if best.map({ n < $0.n }) ?? true { best = (n, vertical, t, tA, tB, lA, lB, co, gap) }
-        }
-        guard let g = best else { return nil }
+        let a = x.line.bounds, b = y.line.bounds
+        guard let g = bestAxis(a, b, ratio: gateRatio, gap: gateGap, overlap: gateOverlap, nesting: gateNesting,
+                               aspect: gateAspect) else { return nil }
         let v = g.vertical
         let thick = max(g.tA, g.tB)
         let (thinLength, thickLength) = g.tA <= g.tB ? (g.lA, g.lB) : (g.lB, g.lA)
@@ -170,35 +184,15 @@ enum PipelineLineAssembly {
 
     /// Normalized gap when `a` and `b` are fragments of one column or row by the hand rule, else nil.
     static func joinGap(_ a: CGRect, _ b: CGRect) -> CGFloat? {
-        var best: CGFloat?
-        for vertical in [true, false] {
-            let thicknessA = vertical ? a.width : a.height, thicknessB = vertical ? b.width : b.height
-            let lengthA = vertical ? a.height : a.width, lengthB = vertical ? b.height : b.width
-            let crossOverlap = vertical
-                ? min(a.maxX, b.maxX) - max(a.minX, b.minX)
-                : min(a.maxY, b.maxY) - max(a.minY, b.minY)
-            let gap = vertical
-                ? max(a.minY, b.minY) - min(a.maxY, b.maxY)
-                : max(a.minX, b.minX) - min(a.maxX, b.maxX)
-            let thickness = min(thicknessA, thicknessB)
-            guard thickness > 0,
-                  lengthA * aspect >= thicknessA, lengthB * aspect >= thicknessB,
-                  max(thicknessA, thicknessB) <= maximumRatio * thickness,
-                  crossOverlap >= minimumOverlap * thickness,
-                  gap <= maximumGap * thickness,
-                  gap >= -nesting * min(lengthA, lengthB)
-            else { continue }
-            let normalized = max(gap, 0) / thickness
-            if best.map({ normalized < $0 }) ?? true { best = normalized }
-        }
-        return best
+        bestAxis(a, b, ratio: maximumRatio, gap: maximumGap, overlap: minimumOverlap, nesting: nesting,
+                 aspect: aspect)?.normalizedGap
     }
 
     private static func layoutAllows(_ a: Item, _ b: Item, _ balloons: [CGRect]) -> Bool {
         switch (a.owner, b.owner) {
         case let (x?, y?): x == y
-        case let (x?, nil): coverage(b.box, balloons[x]) >= balloonOutside
-        case let (nil, y?): coverage(a.box, balloons[y]) >= balloonOutside
+        case let (x?, nil): coverage(b.line.bounds, balloons[x]) >= balloonOutside
+        case let (nil, y?): coverage(a.line.bounds, balloons[y]) >= balloonOutside
         case (nil, nil): true
         }
     }

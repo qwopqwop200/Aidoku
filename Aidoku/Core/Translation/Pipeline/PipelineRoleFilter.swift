@@ -37,20 +37,16 @@ enum PipelineRoleFilter {
         let text = block.sourceText
         let letters = text.filter { $0.isLetter || $0.isNumber }.count
         if block.role == .sfx, letters < sfxSpeechLetters, !text.contains(where: "「」『』".contains) { return true }
-        // Marks alone ("…", "・・") are speech only in a detected balloon or in speech brackets; elsewhere they are a sound
-        // effect or specks the detector took for text, left as drawn (pages 0528, 0658, 0696; 0519 "「…」" stays painted).
-        if letters == 0, block.detectedBalloon == nil, !text.contains(where: "「」『』".contains),
-           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-        // One mark alone ("?", "!") in a box about one glyph square reads the same untranslated: left as drawn
-        // (pages 0672, 0654; 0723's "！" in a 1:4 box stays painted).
+        // Marks alone ("…", "!") outside speech brackets are left as drawn: outside a detected balloon they are a sound
+        // effect or specks, and one mark in a box about one glyph square reads the same untranslated.
         let marks = text.filter { !$0.isWhitespace }
-        if letters == 0, marks.count == 1, !"「」『』".contains(marks.first!),
-           max(block.bounds.width, block.bounds.height) <= 1.5 * min(block.bounds.width, block.bounds.height) { return true }
+        if letters == 0, !marks.isEmpty, !text.contains(where: "「」『』".contains), block.detectedBalloon == nil
+            || marks.count == 1 && max(block.bounds.width, block.bounds.height) <= 1.5 * min(block.bounds.width, block.bounds.height) {
+            return true
+        }
         // Short Latin text the LLM calls speech is painted; digits alone (page numbers) stay source.
         if block.role == .dialogue || block.role == .narration, text.contains(where: \.isLetter) { return false }
-        return (1...latinLetters).contains(letters) && !text.unicodeScalars.contains {
-            PipelineReplyText.isKana($0) || (0x3400...0x9FFF).contains($0.value)
-        }
+        return (1...latinLetters).contains(letters) && !text.unicodeScalars.contains(where: PipelineReplyText.isJapanese)
     }
 
     /// Speech rescue (fit on train folds against GT text regions): short text the LLM called SFX is
@@ -68,10 +64,13 @@ enum PipelineRoleFilter {
     static let letteringSFX: CGFloat = 0.3
     static let letteringTilt: CGFloat = 0.5
 
+    /// RF evidence for `kind` over `bounds`: the best region score x the share of `bounds` it covers.
+    static func evidence(_ kind: PipelineLayoutKind, _ bounds: CGRect, _ layout: [PipelineLayoutRegion]) -> CGFloat {
+        layout.lazy.filter { $0.kind == kind }.map { CGFloat($0.score) * covered(bounds, by: $0.bounds) }.max() ?? 0
+    }
+
     static func rescuingSpeech(_ blocks: [PipelineBlock], layout: [PipelineLayoutRegion]) -> [PipelineBlock] {
-        func evidence(_ kind: PipelineLayoutKind, _ bounds: CGRect) -> CGFloat {
-            layout.lazy.filter { $0.kind == kind }.map { CGFloat($0.score) * covered(bounds, by: $0.bounds) }.max() ?? 0
-        }
+        func evidence(_ kind: PipelineLayoutKind, _ bounds: CGRect) -> CGFloat { Self.evidence(kind, bounds, layout) }
         func lettering(_ block: PipelineBlock) -> Bool {
             guard block.balloon != nil, (block.role == .sfx && keepsSource(block)) || block.role == .background else { return false }
             let text = layout.lazy.filter { $0.kind == .text && $0.score >= letteringTextScore }
@@ -110,9 +109,7 @@ enum PipelineRoleFilter {
         }
         func thickness(_ block: PipelineBlock) -> CGFloat { median(block.lines.map { min($0.bounds.width, $0.bounds.height) }) }
         let page = median(blocks.filter(speaks).map(thickness))
-        func evidence(_ kind: PipelineLayoutKind, _ bounds: CGRect) -> CGFloat {
-            layout.lazy.filter { $0.kind == kind }.map { CGFloat($0.score) * covered(bounds, by: $0.bounds) }.max() ?? 0
-        }
+        func evidence(_ kind: PipelineLayoutKind, _ bounds: CGRect) -> CGFloat { Self.evidence(kind, bounds, layout) }
         return blocks.map { block in
             guard speaks(block), !block.lines.isEmpty else { return block }
             let characters = block.sourceText.filter { !$0.isWhitespace }.count
@@ -129,12 +126,11 @@ enum PipelineRoleFilter {
         }
     }
 
-    /// A vertical column read as Latin letters and symbols only (no kana or Han), under 0.5 mean OCR confidence,
+    /// A vertical column read without kana or Han, under 0.5 mean OCR confidence,
     /// outside any detected balloon: art or Japanese misread, not text to translate (pages 0005, 0121, 0473).
     static func misread(_ block: PipelineBlock, confidence: CGFloat) -> Bool {
-        block.vertical && confidence < 0.5 && block.detectedBalloon == nil && !block.sourceText.unicodeScalars.contains {
-            (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) || (0xFF66...0xFF9F).contains($0.value)
-        }
+        block.vertical && confidence < 0.5 && block.detectedBalloon == nil
+            && !block.sourceText.unicodeScalars.contains(where: PipelineReplyText.isJapanese)
     }
 
     /// numpy-style median (mean of the two middle values); 0 when empty.
@@ -171,20 +167,16 @@ enum PipelineRoleFilter {
     static func isTextFragment(_ block: PipelineBlock, confidence: Float, layout: [PipelineLayoutRegion]) -> Bool {
         let scalars = block.sourceText.unicodeScalars.filter { !$0.properties.isWhitespace }
         guard !scalars.isEmpty, scalars.count <= fragmentCharacters else { return false }
-        func isKana(_ v: UInt32) -> Bool { (0x3040...0x30FF).contains(v) || (0xFF66...0xFF9D).contains(v) }
         func isHan(_ v: UInt32) -> Bool {
             (0x3400...0x9FFF).contains(v) || (0xF900...0xFAFF).contains(v) || (0x20000...0x323AF).contains(v)
         }
         func isLatin(_ v: UInt32) -> Bool { (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v) || (0xC0...0x24F).contains(v) }
-        let values = scalars.map(\.value)
-        if values.contains(where: { isKana($0) || isHan($0) }) {
-            let punctuation = Set("!?！？…‥。、・「」『』～~―ー".unicodeScalars.map(\.value))
-            guard !values.contains(where: { isHan($0) || punctuation.contains($0) }) else { return false }
-            let kana = values.filter { (0x3040...0x30FF).contains($0) || (0xFF66...0xFF9D).contains($0) }.count
-            guard Double(kana) >= kanaFragmentShare * Double(values.count) else { return false }
-            let evidence = layout.lazy.filter { $0.kind == .text || $0.kind == .balloon }
-                .map { CGFloat($0.score) * covered(block.bounds, by: $0.bounds) }.max() ?? 0
-            return evidence < kanaFragmentEvidence
+        guard !scalars.contains(where: { isHan($0.value) }) else { return false }
+        let kana = scalars.filter(PipelineReplyText.isKana).count
+        if kana > 0 {
+            let punctuation = Set("!?！？…‥。、・「」『』～~―ー".unicodeScalars)
+            guard !scalars.contains(where: punctuation.contains), Double(kana) >= kanaFragmentShare * Double(scalars.count) else { return false }
+            return max(evidence(.text, block.bounds, layout), evidence(.balloon, block.bounds, layout)) < kanaFragmentEvidence
         }
         let letters = scalars.filter(\.properties.isAlphabetic)
         return !letters.isEmpty && letters.allSatisfy { isLatin($0.value) } && confidence < latinFragmentConfidence

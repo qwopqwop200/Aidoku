@@ -97,11 +97,11 @@ enum PipelineGrouping {
             let bounds = members.reduce(CGRect.null) { $0.union(polygonBounds($1.polygon)) }
             let measured = members.contains { $0.measure != nil }
                 ? members.reduce(CGRect.null) { $0.union(polygonBounds($1.measure ?? $1.polygon)) } : nil
+            let balloon = enclosingBalloon(bounds, balloons)
             // Ruby readings are erased with the block (S6 uses its lines) but are not part of its text or bounds.
             return PipelineBlock(id: 0, lines: members + group.readings.map { usable[$0] }, bounds: bounds, polygon: group.polygon,
                 vertical: group.vertical, readingOrder: 0,
-                sourceText: joinedText(members.map(\.text)), balloon: enclosingBalloon(bounds, balloons), measureBounds: measured,
-                detectedBalloon: enclosingBalloon(bounds, balloons))
+                sourceText: joinedText(members.map(\.text)), balloon: balloon, measureBounds: measured, detectedBalloon: balloon)
         }
         return ordered(blocks, layout: layout, pageSize: pageSize, raster: raster, direction: direction)
     }
@@ -239,10 +239,10 @@ extension PipelineGrouping {
                 let ea = em[i]!, eb = em[j]!, e = min(ea, eb)
                 guard e > 0, a.height > 0, b.height > 0 else { continue }
                 let gap = max(a.minX, b.minX) - min(a.maxX, b.maxX)
-                // One column broken in two, one piece under the other (page 0193): same x span, touching or overlapping.
+                // One column broken in two, one piece under the other (page 0193): same x span and line width,
+                // touching or overlapping.
                 let across = min(a.maxX, b.maxX) - max(a.minX, b.minX)
                 if blocks[i].role != .sfx, blocks[j].role != .sfx, across >= columnStack * min(a.width, b.width),
-                   max(a.width, b.width) / min(a.width, b.width) <= columnWidth,
                    let wa = blocks[i].lines.map(\.bounds.width).max(), let wb = blocks[j].lines.map(\.bounds.width).max(),
                    max(wa, wb) / max(1, min(wa, wb)) <= columnWidth,
                    max(a.minY, b.minY) - min(a.maxY, b.maxY) <= columnStackGap * min(wa, wb) {
@@ -301,8 +301,7 @@ extension PipelineGrouping {
         let paper = PipelineLearnedInterior.paper(grid, sa).0
         var dirty = [Bool](repeating: false, count: w * h)
         for y in 0..<h { for x in 0..<w { dirty[y * w + x] = abs(grid.gray(x + x0, y + y0) - paper) > 64 } }
-        let ef = Double(em * grid.sx) * 0.2
-        let pad = max(2, ef >= 0 ? Int((ef + 0.5).rounded(.down)) : 0)
+        let pad = max(2, Int((em * grid.sx * 0.2).rounded()))
         for line in a.lines + b.lines {
             guard let c = grid.cells(line.bounds) else { continue }
             let ly0 = max(0, c.y0 - pad - y0), ly1 = min(h, max(0, c.y1 + pad - y0))

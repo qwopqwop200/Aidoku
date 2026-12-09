@@ -83,6 +83,12 @@ enum PipelineInterior {
         }
     }
 
+    /// Median line thickness (across the reading direction), 0 without lines.
+    static func lineThickness(_ block: PipelineBlock) -> CGFloat {
+        let thickness = block.lines.map { block.vertical ? $0.bounds.width : $0.bounds.height }.sorted()
+        return thickness.isEmpty ? 0 : thickness[thickness.count / 2]
+    }
+
     /// Side of the largest-area rectangle inscribed in an ellipse, relative to its box (1/sqrt 2).
     static let ellipseInscribed: CGFloat = 0.7071
 
@@ -107,8 +113,7 @@ enum PipelineInterior {
                              bounds: CGRect?, avoid: [CGRect], others: [Box]) -> (Box, Rows?)? {
         let raster = grid.raster, width = raster.width, height = raster.height
         func cells(_ rect: CGRect) -> Box? { grid.cells(rect) }
-        let thickness = block.lines.map { block.vertical ? $0.bounds.width : $0.bounds.height }.sorted()
-        let em = thickness.isEmpty ? 0 : thickness[thickness.count / 2]
+        let em = lineThickness(block)
         guard em > 0, let unit = cells(CGRect(x: 0, y: 0, width: em, height: em)) else { return nil }
         let emX = max(1, unit.x1 - unit.x0), emY = max(1, unit.y1 - unit.y0)
         var limit: Box = (max(0, start.x0 - Int(horizontalReach * CGFloat(emX))),
@@ -137,20 +142,11 @@ enum PipelineInterior {
         // Own lines (padded by a fifth of a line) are erased by S6, so they count as paper.
         let pad = max(2, Int((CGFloat(emX) * 0.2).rounded()))
         let own = PipelineLearnedInterior.ownBoxes(block, grid: grid, pad: pad)
-        func slowDirty(_ x: Int, _ y: Int) -> Bool {
-            if blocked.contains(where: { x >= $0.x0 && x < $0.x1 && y >= $0.y0 && y < $0.y1 }) { return true }
-            guard abs(Int(raster.pixels[y * width + x]) - paper) > inkDistance else { return false }
-            return !own.contains { x >= $0.x0 && x < $0.x1 && y >= $0.y0 && y < $0.y1 }
-        }
-        // `slowDirty` tabulated once over the limit and source (every cell the growth reads on clean paper).
-        let region: Box = toned ? (0, 0, 0, 0) : (min(limit.x0, start.x0), min(limit.y0, start.y0),
-                                                  max(limit.x1, start.x1), max(limit.y1, start.y1))
+        // Dirty cells tabulated once over the limit and source (every cell the growth reads; only on clean paper).
+        let region: Box = (min(limit.x0, start.x0), min(limit.y0, start.y0), max(limit.x1, start.x1), max(limit.y1, start.y1))
         let regionWidth = region.x1 - region.x0
         let mask = toned ? [] : dirtyMask(region, raster: raster, paper: paper, own: own, blocked: blocked)
-        func dirty(_ x: Int, _ y: Int) -> Bool {
-            guard x >= region.x0, x < region.x1, y >= region.y0, y < region.y1 else { return slowDirty(x, y) }
-            return mask[(y - region.y0) * regionWidth + x - region.x0]
-        }
+        func dirty(_ x: Int, _ y: Int) -> Bool { mask[(y - region.y0) * regionWidth + x - region.x0] }
         // Each side in turn (left, right, top, bottom), while the strip spares other text and balloons
         // (and, on clean paper past `edgeGuard`, holds <= `edgeShare` ink).
         func area(_ r: Box) -> Int { max(0, r.x1 - r.x0) * max(0, r.y1 - r.y0) }
@@ -171,24 +167,16 @@ enum PipelineInterior {
                 guard strip > 0, Double(hit) <= Double(strip) * collisionShare,
                       !blocked.contains(where: { overlap(next, $0) > overlap(best, $0) }) else { break }
                 if !toned, area(best) >= edgeGuard * area(start) {
+                    // `best` is not empty here, `next` holds it and differs on one side: count only that strip.
                     var ink = 0
-                    if best.x0 <= best.x1, best.y0 <= best.y1 {
-                        // `next` holds `best` and differs on one side: count only that strip.
-                        let strip: Box
-                        switch side {
-                        case 0: strip = (next.x0, next.y0, best.x0, next.y1)
-                        case 1: strip = (best.x1, next.y0, next.x1, next.y1)
-                        case 2: strip = (next.x0, next.y0, next.x1, best.y0)
-                        default: strip = (next.x0, best.y1, next.x1, next.y1)
-                        }
-                        for y in strip.y0..<strip.y1 { for x in strip.x0..<strip.x1 where dirty(x, y) { ink += 1 } }
-                    } else {
-                        for y in next.y0..<next.y1 {
-                            for x in next.x0..<next.x1 where (x < best.x0 || x >= best.x1 || y < best.y0 || y >= best.y1) && dirty(x, y) {
-                                ink += 1
-                            }
-                        }
+                    let band: Box
+                    switch side {
+                    case 0: band = (next.x0, next.y0, best.x0, next.y1)
+                    case 1: band = (best.x1, next.y0, next.x1, next.y1)
+                    case 2: band = (next.x0, next.y0, next.x1, best.y0)
+                    default: band = (next.x0, best.y1, next.x1, next.y1)
                     }
+                    for y in band.y0..<band.y1 { for x in band.x0..<band.x1 where dirty(x, y) { ink += 1 } }
                     guard Double(ink) <= Double(strip) * edgeShare else { break }
                 }
                 best = next
@@ -207,24 +195,31 @@ enum PipelineInterior {
             }
         }
         let box = lobeRect(limit, source: start, ink: ink).flatMap { Double(area($0)) >= lobeShare * Double(area(best)) ? $0 : nil } ?? best
-        // Row spans: per row, the clean half-width about the source centre column, for the contiguous
-        // rows around the centre, kept only when some row is wider than the rectangle.
-        let centre = (start.x0 + start.x1) / 2, middle = (start.y0 + start.y1) / 2
+        // Row spans about the source centre, kept only when some row is wider than the grown rectangle.
+        let centre = (start.x0 + start.x1) / 2
+        guard let (top, halves) = spans(centre: centre, middle: (start.y0 + start.y1) / 2, columns: limit.x0..<limit.x1,
+                                        rows: limit.y0..<limit.y1, width: best.x1 - best.x0, open: { !dirty($0, $1) })
+        else { return (box, nil) }
+        return (box, (first: top, centre: centre, halves: halves))
+    }
+
+    /// Row spans: per row, the open half-width about column `centre` minus one cell, for the contiguous rows about
+    /// row `middle`; nil unless some row is wider than a box `width` cells wide.
+    static func spans(centre: Int, middle: Int, columns: Range<Int>, rows: Range<Int>, width: Int,
+                      open: (Int, Int) -> Bool) -> (first: Int, halves: [Int])? {
         func half(_ y: Int) -> Int {
-            guard !dirty(centre, y) else { return 0 }
+            guard open(centre, y) else { return 0 }
             var left = centre, right = centre
-            while left - 1 >= limit.x0, !dirty(left - 1, y) { left -= 1 }
-            while right + 1 < limit.x1, !dirty(right + 1, y) { right += 1 }
+            while left - 1 >= columns.lowerBound, open(left - 1, y) { left -= 1 }
+            while right + 1 < columns.upperBound, open(right + 1, y) { right += 1 }
             return max(0, min(centre - left, right - centre) - 1)
         }
-        var top = middle, bottom = middle
-        var halves: [Int] = [half(middle)]
-        guard halves[0] > 0 else { return (box, nil) }
-        while top - 1 >= limit.y0 { let h = half(top - 1); guard h > 0 else { break }; halves.insert(h, at: 0); top -= 1 }
-        while bottom + 1 < limit.y1 { let h = half(bottom + 1); guard h > 0 else { break }; halves.append(h); bottom += 1 }
-        let rectHalf = (best.x1 - best.x0) / 2
-        guard (halves.max() ?? 0) > rectHalf + 1 else { return (box, nil) }
-        return (box, (first: top, centre: centre, halves: halves))
+        var halves = [half(middle)], top = middle, bottom = middle
+        guard halves[0] > 0 else { return nil }
+        while top - 1 >= rows.lowerBound { let h = half(top - 1); guard h > 0 else { break }; halves.insert(h, at: 0); top -= 1 }
+        while bottom + 1 < rows.upperBound { let h = half(bottom + 1); guard h > 0 else { break }; halves.append(h); bottom += 1 }
+        guard (halves.max() ?? 0) > width / 2 + 1 else { return nil }
+        return (top, halves)
     }
 
     /// Ink (|gray - paper| > `inkDistance`) outside the own boxes, or inside an avoided balloon, per cell of `region`.
@@ -443,11 +438,7 @@ enum PipelineInterior {
                 if score > best?.score ?? 0 { best = (score, (lo + box.x0, a + box.y0, hi + box.x0, b + box.y0)) }
             }
         }
-        // The source centre lies within the rectangle widened by a quarter per side.
         guard let rect = best?.rect, min(rect.x1 - rect.x0, rect.y1 - rect.y0) >= 3 else { return nil }
-        let mx = (source.x0 + source.x1) / 2, my = (source.y0 + source.y1) / 2
-        let qx = (rect.x1 - rect.x0) / 4, qy = (rect.y1 - rect.y0) / 4
-        guard mx >= rect.x0 - qx, mx <= rect.x1 + qx, my >= rect.y0 - qy, my <= rect.y1 + qy else { return nil }
         return rect
     }
 }
@@ -570,8 +561,7 @@ enum PipelineLearnedInterior {
               balloons: [PipelineLayoutRegion] = []) {
             let block = blocks[index]
             guard let s = text[index], !block.lines.isEmpty else { return nil }
-            let thickness = block.lines.map { block.vertical ? $0.bounds.width : $0.bounds.height }.sorted()
-            let line = thickness[thickness.count / 2]
+            let line = PipelineInterior.lineThickness(block)
             let em = max(1, line * grid.sx), cells = max(1, Int((line * grid.sx).rounded(.up)))
             let (paper, toned) = PipelineLearnedInterior.paper(grid, s)
             let panel = ruled[index].panel
@@ -1052,18 +1042,9 @@ enum PipelineLearnedInterior {
         let w = mask.width, h = mask.height
         let cx = (box.x0 + box.x1) / 2 - mask.x0, cy = (box.y0 + box.y1) / 2 - mask.y0
         guard cx >= 0, cx < w, cy >= 0, cy < h else { return nil }
-        func half(_ y: Int) -> Int {
-            guard mask.on[y * w + cx] else { return 0 }
-            var left = cx, right = cx
-            while left - 1 >= 0, mask.on[y * w + left - 1] { left -= 1 }
-            while right + 1 < w, mask.on[y * w + right + 1] { right += 1 }
-            return max(0, min(cx - left, right - cx) - 1)
-        }
-        var halves = [half(cy)], top = cy, bottom = cy
-        guard halves[0] > 0 else { return nil }
-        while top - 1 >= 0 { let v = half(top - 1); guard v > 0 else { break }; halves.insert(v, at: 0); top -= 1 }
-        while bottom + 1 < h { let v = half(bottom + 1); guard v > 0 else { break }; halves.append(v); bottom += 1 }
-        guard (halves.max() ?? 0) > (box.x1 - box.x0) / 2 + 1 else { return nil }
+        guard let (top, halves) = PipelineInterior.spans(centre: cx, middle: cy, columns: 0..<w, rows: 0..<h,
+                                                         width: box.x1 - box.x0, open: { mask.on[$1 * w + $0] })
+        else { return nil }
         return PipelineRowSpans(top: CGFloat(top + mask.y0) / grid.sy, step: 1 / grid.sy,
                                 centre: (CGFloat(cx + mask.x0) + 0.5) / grid.sx, halfWidths: halves.map { CGFloat($0) / grid.sx })
     }

@@ -89,15 +89,15 @@ final class PipelineRecognitionEngine: @unchecked Sendable {
         }
         let initial = try arrivals.waitForReady()
         pool = PipelineHandlePool(initial, capacity: count, idleSeconds: Self.idleSeconds) {
-            // Same URL and configuration as the initial handles, so a regrown handle reads identically.
-            let model: MLModel? = await withCheckedContinuation { continuation in
+            // Same URL and configuration as the initial handles, so a regrown handle reads identically;
+            // warmed on its loading thread like them.
+            await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(returning: try? MLModel(contentsOf: compiledURL, configuration: configuration))
+                    let model = try? MLModel(contentsOf: compiledURL, configuration: configuration)
+                    if let model { try? PipelineRecognition.warmUpSync(model) }
+                    continuation.resume(returning: model)
                 }
             }
-            guard let model else { return nil }
-            try? await PipelineRecognition.warmUp(model)
-            return model
         }
         handleCount = count
         arrivals.forward(to: pool)
@@ -454,15 +454,8 @@ enum PipelineRecognition {
         return Read(text: decoded.text, confidence: decoded.confidence)
     }
 
-    /// A regrown handle's first (cold, about 0.3 s) prediction, on a blank 32 x 300 vertical line.
-    static func warmUp(_ model: MLModel) async throws {
-        let polygon = [CGPoint(x: 16, y: 50), CGPoint(x: 48, y: 50), CGPoint(x: 48, y: 350), CGPoint(x: 16, y: 350)]
-        guard let plan = plan(polygon) else { return }
-        let input = try MLMultiArray(shape: [1, 3, 48, NSNumber(value: plan.bucket.width)], dataType: .float32)
-        _ = try await model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["x": MLFeatureValue(multiArray: input)]))
-    }
-
-    /// `warmUp(_:)` for a handle not yet shared (synchronous; on its loading thread).
+    /// A new handle's first (cold, about 0.3 s) prediction, on a blank 32 x 300 vertical line, run
+    /// on its loading thread before it is shared.
     static func warmUpSync(_ model: MLModel) throws {
         let polygon = [CGPoint(x: 16, y: 50), CGPoint(x: 48, y: 50), CGPoint(x: 48, y: 350), CGPoint(x: 16, y: 350)]
         guard let plan = plan(polygon) else { return }

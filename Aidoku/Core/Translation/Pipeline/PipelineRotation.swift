@@ -27,7 +27,7 @@ enum PipelineRotation {
             let first = edges[pair.0], second = edges[pair.1]
             guard abs(first.angle - second.angle) <= agreement else { continue }
             let value = (first.angle + second.angle) / 2
-            guard abs(value) <= maximum, value.isFinite else { continue }
+            guard abs(value) <= maximum else { continue }  // NaN fails too
             votes.append((value, first.length + second.length))
         }
         let total = votes.reduce(0) { $0 + $1.weight }
@@ -41,7 +41,7 @@ enum PipelineRotation {
         }
         let near = votes.filter { abs($0.angle - median) <= agreement }
         let weight = near.reduce(0) { $0 + $1.weight }
-        guard weight >= total * consensus, weight > 0 else { return 0 }
+        guard weight >= total * consensus else { return 0 }
         let mean = near.reduce(0) { $0 + $1.angle * $1.weight } / weight
         return abs(mean) < minimum ? 0 : mean
     }

@@ -129,7 +129,7 @@ enum PipelineParagraphGrouping {
             let text = input.source.unicodeScalars.filter { !$0.properties.isWhitespace }
             let inScope = scopes.map { frac(b, $0) }.max() ?? 0, inSFX = sfx.map { frac(b, $0) }.max() ?? 0
             let relative = (u1 - u0) / median
-            let junk = (inScope < 0.5 && (relative > 1.6 || input.confidence < 0.8 || inSFX > 0.5)) || (inScope < 0.9 && relative > 1.6)
+            let junk = (inScope < 0.9 && relative > 1.6) || (inScope < 0.5 && (input.confidence < 0.8 || inSFX > 0.5))
             return Line(u0: u0, u1: u1, v0: v0, v1: v1, vertical: input.vertical, width: max(1, u1 - u0), relative: relative,
                         junk: junk, regions: Set(scopes.indices.filter { frac(b, scopes[$0]) >= 0.8 }),
                         textBox: owner(b, texts), balloon: owner(b, balloons), letters: text.count,
@@ -251,21 +251,17 @@ enum PipelineParagraphGrouping {
             let stackedPiece = c.kind == .stacked && a.vertical && sameText && junk == 0
             if let ratio = model?.pitchRatio, c.kind == .next, !a.vertical, min(a.cjk, b.cjk) >= 0.5, min(a.letters, b.letters) >= 2,
                max(a.pitch, b.pitch) > ratio * min(a.pitch, b.pitch) { continue }
-            // Stage 1: obvious joins (each tier 100% precise on the train folds).
-            var core = stackedPiece || c.kind == .next && a.vertical && junk == 0 && gap < 0.45 && ov >= 0.9 && wr < 1.3 && !regionsDiffer
-                && rankI <= 1e-9 && rankJ <= 1e-9
-            core = core || (isFallback && a.vertical && gap < 0.55)
-            // A one- or two-letter column trailing its neighbour head to head runs on its sentence (page 0723: one letter
-            // 0.56 column widths off, which the model read 0.12 for its single letter).
-            core = core || (isFallback && a.vertical && min(a.letters, b.letters) <= 2 && gap < 0.6 && head < 0.1 && ov >= 0.9 && !regionsDiffer)
+            // Stage 1: obvious joins. The nearest next column (the fallback link: no junk, no RF region apart) within 0.6
+            // widths joins (page 0723: a one-letter column 0.56 widths off, which the model read 0.12).
+            var core = stackedPiece || (isFallback && a.vertical && gap < 0.6)
             core = core || (c.kind == .overlap && junk == 0 && wr < 2 && ov >= 0.8 && !regionsDiffer)
             core = core || (c.kind != .stacked && junk == 1 && ov >= 0.8 && gap < 0.5 && wr < 1.3)
             // Horizontal rows touching edge to edge, heads aligned and one thickness, with no RF box to say otherwise, are one
             // paragraph (page 0392: a two-row title the layout detector boxed as neither text nor balloon, so the resolver read 0.21).
             core = core || (c.kind == .next && !a.vertical && junk == 0 && abs(gap) < 0.1 && head < 0.15 && wr < 1.1 && ov >= 0.9
-                && a.regions.isEmpty && b.regions.isEmpty)
-            // The detector's multi-column line beside its own text box's columns, level with them (page 0314).
-            core = core || (wr > 3 && sameBox && a.vertical && b.vertical && c.kind != .stacked && ov >= 0.9 && gap < 0.45)
+                && !regionsDiffer)
+            // The detector's multi-line box beside its own text box's lines, level with them (page 0314).
+            core = core || (wr > 3 && sameBox && c.kind != .stacked && ov >= 0.9 && gap < 0.45)
             // Stage 2 on link-like pairs (a column further away never joins directly); stage 3 in the unsure band.
             let eligible = c.kind != .next || min(rankI, rankJ) <= 0.3 || isFallback
             var p: CGFloat = 1, resolved = isFallback
@@ -370,20 +366,12 @@ enum PipelineParagraphGrouping {
         let polygon = members.count == 1 ? inputs[members[0]].polygon : corners.map {
             CGPoint(x: $0.0*direction.x+$0.1*cross.x, y: $0.0*direction.y+$0.1*cross.y)
         }
-        let projections = members.map { intervals(inputs[$0].polygon, direction, vertical) }
-        let crossSpans = projections.map { $0.1 }
         var readingOrder = legacyOrder
-        if vertical, members.count > 1 {
-            let along = projections.map { $0.0 }
-            if commonColumn(Array(members.indices), cross: crossSpans) {
-                if let sequence = orderedDisjoint(Array(members.indices), along: along) {
-                    readingOrder = sequence.map { members[$0] }
-                }
-            } else if members.count > 2 {
-                let indexByMember = Dictionary(uniqueKeysWithValues: members.enumerated().map { ($0.element, $0.offset) })
-                readingOrder = orderColumnRuns(legacyOrder.map { indexByMember[$0]! }, along: along, cross: crossSpans)
-                    .map { members[$0] }
-            }
+        if vertical {
+            let projections = members.map { intervals(inputs[$0].polygon, direction, vertical) }
+            let indexByMember = Dictionary(uniqueKeysWithValues: members.enumerated().map { ($0.element, $0.offset) })
+            readingOrder = orderColumnRuns(legacyOrder.map { indexByMember[$0]! }, along: projections.map { $0.0 },
+                                           cross: projections.map { $0.1 }).map { members[$0] }
         }
         return .init(members: members, readingOrder: readingOrder, polygon: polygon, vertical: vertical)
     }
@@ -429,7 +417,7 @@ enum PipelineParagraphGrouping {
         } ? sorted : nil
     }
 
-    /// Correct only order within a contiguous run of one unambiguous column.
+    /// Correct only order within a contiguous run of one unambiguous column (a one-column paragraph is one run).
     /// Cross-column run order and grouping are untouched.
     private static func orderColumnRuns(_ legacy: [Int], along: [[CGFloat]], cross: [[CGFloat]]) -> [Int] {
         var parents = Array(legacy.indices)

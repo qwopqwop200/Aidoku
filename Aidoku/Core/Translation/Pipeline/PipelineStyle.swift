@@ -107,7 +107,6 @@ enum PipelineSimpleFont {
             members.append(member)
             values.append(max(1, scale * prior + memberShortScale * member + bias))
         }
-        guard values.count > 1 else { return values.map { CGFloat($0 * groupedSizeScale) } }
         // Longer texts (more reliable estimates) seed the groups; a group takes the median weighted by text length.
         let order = values.indices.sorted {
             if weights[$0] != weights[$1] { return weights[$0] > weights[$1] }
@@ -164,7 +163,7 @@ enum PipelineSimpleFont {
     }
 
     private static func minimumAreaBox(_ polygon: [CGPoint]) -> (short: Double, area: Double)? {
-        let hull = convexHull(polygon.map { (Double($0.x), Double($0.y)) })
+        let hull = PipelineRemovalMask.convexHull(polygon).map { (Double($0.x), Double($0.y)) }
         guard hull.count >= 3 else { return nil }
         var best: (short: Double, area: Double)?
         for i in hull.indices {
@@ -183,34 +182,6 @@ enum PipelineSimpleFont {
             if best == nil || w * h < best!.area - 1e-9 { best = (min(w, h), w * h) }
         }
         return best
-    }
-
-    /// The polygon itself when already convex (legacy vertex order), else the monotone chain hull.
-    private static func convexHull(_ poly: [(Double, Double)]) -> [(Double, Double)] {
-        func cross(_ a: (Double, Double), _ b: (Double, Double), _ p: (Double, Double)) -> Double {
-            (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
-        }
-        let n = poly.count
-        var signed: Double = 0
-        for i in 0..<n { signed += poly[i].0 * poly[(i + 1) % n].1 - poly[(i + 1) % n].0 * poly[i].1 }
-        let sign: Double = signed > 0 ? 1 : -1
-        if signed != 0, (0..<n).allSatisfy({ i in
-            poly.allSatisfy { sign * cross(poly[i], poly[(i + 1) % n], $0) >= -1e-9 }
-        }) { return poly }
-        var unique: [(Double, Double)] = []
-        for p in poly.sorted(by: { $0 != $1 ? $0 < $1 : $0.1 < $1.1 })
-        where unique.last.map({ $0 != p }) ?? true { unique.append(p) }
-        guard unique.count > 2 else { return unique }
-        var lower: [(Double, Double)] = [], upper: [(Double, Double)] = []
-        for p in unique {
-            while lower.count >= 2, cross(lower[lower.count - 2], lower[lower.count - 1], p) <= 0 { lower.removeLast() }
-            lower.append(p)
-        }
-        for p in unique.reversed() {
-            while upper.count >= 2, cross(upper[upper.count - 2], upper[upper.count - 1], p) <= 0 { upper.removeLast() }
-            upper.append(p)
-        }
-        return Array(lower.dropLast()) + Array(upper.dropLast())
     }
 }
 
@@ -1399,9 +1370,8 @@ extension PipelineStyleEstimator {
                                 scores[index] = P.outline.logit(observation.features)
                             }
                             // Second stage: keep the pick or move to a density peak of the line pixels, ranked by
-                            // `PipelineFillPeakRanker`.
-                            if !f.modes.isEmpty, let choice = peakChoice(f, fill: j, pickLogit: pickLogit,
-                                                                          outline: observation?.colour ?? f.ringBackground) {
+                            // `PipelineFillPeakRanker` (without peaks the pick is the only option).
+                            if let choice = peakChoice(f, fill: j, pickLogit: pickLogit, outline: observation?.colour ?? f.ringBackground) {
                                 results[index].textColor = rgb(choice)
                             }
                             analyses[index] = analysis
@@ -1575,24 +1545,13 @@ enum PipelineStyleConsistency {
         var result = styles
         for group in groups {
             guard group.count >= 2 else { continue }
-            var medoid = group[0], best = Double.infinity
-            for i in group {
-                var total = 0.0
-                for j in group { total += d[i * n + j] }
-                if total < best { best = total; medoid = i }
-            }
             let outlined = group.filter { styles[$0].strokeColor != nil }
-            var strokeMedoid: Int?
-            var bestStroke = Double.infinity
-            for i in outlined {
-                var total = 0.0
-                for j in outlined { total += deltaE(styles[i].strokeColor!, styles[j].strokeColor!) }
-                if total < bestStroke { bestStroke = total; strokeMedoid = i }
-            }
+            let fill = medoid(group) { d[$0 * n + $1] } ?? group[0]
+            let strokeMedoid = medoid(outlined) { deltaE(styles[$0].strokeColor!, styles[$1].strokeColor!) }
             let outline = 2 * outlined.count >= group.count
             let ratio = PipelineRemovalMask.median(outlined.map { Double(styles[$0].strokeWidth) / max(1, Double(styles[$0].fontPixels)) })
             for index in group {
-                result[index].textColor = styles[medoid].textColor
+                result[index].textColor = styles[fill].textColor
                 if outline, let strokeMedoid {
                     result[index].strokeColor = styles[strokeMedoid].strokeColor
                     result[index].strokeWidth = CGFloat(ratio * Double(styles[index].fontPixels))
@@ -1603,6 +1562,17 @@ enum PipelineStyleConsistency {
             }
         }
         return result
+    }
+
+    /// The first member with the least total distance to the others; nil without members.
+    static func medoid(_ members: [Int], _ distance: (Int, Int) -> Double) -> Int? {
+        var medoid: Int?, best = Double.infinity
+        for i in members {
+            var total = 0.0
+            for j in members { total += distance(i, j) }
+            if total < best { best = total; medoid = i }
+        }
+        return medoid
     }
 }
 

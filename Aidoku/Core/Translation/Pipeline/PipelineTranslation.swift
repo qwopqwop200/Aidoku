@@ -99,6 +99,9 @@ enum PipelineReplyText {
         (0x3040...0x30FF).contains(scalar.value) || (0xFF66...0xFF9D).contains(scalar.value)
     }
 
+    /// Kana or CJK ideographs (unified and extension A).
+    static func isJapanese(_ scalar: Unicode.Scalar) -> Bool { isKana(scalar) || (0x3400...0x9FFF).contains(scalar.value) }
+
     static func isHangul(_ scalar: Unicode.Scalar) -> Bool {
         (0xAC00...0xD7A3).contains(scalar.value) || (0x1100...0x11FF).contains(scalar.value) || (0x3130...0x318F).contains(scalar.value)
     }
@@ -117,9 +120,8 @@ enum PipelineReplyText {
 
     /// A long source-matching run with hiragana grammar is a copied clause, even beside Korean.
     private static func containsCopiedJapaneseClause(source: String, translation: String) -> Bool {
-        func japanese(_ scalar: Unicode.Scalar) -> Bool { isKana(scalar) || (0x3400...0x9FFF).contains(scalar.value) }
         func normalized(_ text: String) -> String {
-            String(String.UnicodeScalarView(text.unicodeScalars.filter(japanese)))
+            String(String.UnicodeScalarView(text.unicodeScalars.filter(isJapanese)))
         }
         let sourceLetters = normalized(source)
         func copiedClause(_ run: String) -> Bool {
@@ -133,7 +135,7 @@ enum PipelineReplyText {
         }
         var run = ""
         for scalar in translation.unicodeScalars {
-            if japanese(scalar) || CharacterSet.whitespacesAndNewlines.contains(scalar) ||
+            if isJapanese(scalar) || CharacterSet.whitespacesAndNewlines.contains(scalar) ||
                 CharacterSet.punctuationCharacters.contains(scalar) {
                 run.unicodeScalars.append(scalar)
             } else {

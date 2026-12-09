@@ -286,13 +286,8 @@ enum TranslationPipeline {
             styled.count == blocks.count && zip(styled, blocks).allSatisfy { styleInput($0) == styleInput($1) }
         } ?? false
         let paintableBlocks = blocks.filter(PipelineLayout.isPaintable)
-        // Whether `predicted` alone (every predicted non-background block) matched: its speculation kept the
-        // other S4 blocks' lines (`spared`), a recompute keeps those of S5's.
-        let unrefinedHit = candidates.filter { $0.role != .background && (predicted?.contains($0.id) ?? true) }.map(eraseInput)
-            == paintableBlocks.map(eraseInput)
+        // S6 spares the other S4 blocks' lines either way, so the paint set alone decides a hit.
         let speculationHit = back.erased != nil && back.paintable.map(eraseInput) == paintableBlocks.map(eraseInput)
-            && (unrefinedHit || PipelineRemovalMask.spared(kept: unerased(candidates, back.paintable), erased: back.paintable)
-                == PipelineRemovalMask.spared(kept: unerased(blocks, paintableBlocks), erased: back.paintable))
         // Nothing to erase or paint (no text, or S5 failed), or a visible page whose S6-S8 results
         // all stand: the cheap rest needs no back slot, so it never queues behind another page's S6/S7.
         if !paintableBlocks.isEmpty, !(styleReused && speculationHit && hooks.isForeground()) {
@@ -343,9 +338,7 @@ enum TranslationPipeline {
                     PipelineBackgroundPatch.write(patches, into: &source!.rgba, width: page.width)
                 }
                 back.erased = nil
-                let recomputed = await erase(page, paintable: paintable,
-                                             // As the unrefined speculation (admitted) would have kept them.
-                                             kept: unerased(unrefinedHit && back.styled != nil ? candidates : blocks, paintable),
+                let recomputed = await erase(page, paintable: paintable, kept: unerased(candidates, paintable),
                                              layout: layout,
                                              raster: (source ?? decodePixels(page.image).raster).map(PipelineRasterHandoff.init), models: models,
                                              rank: hooks.recognitionRank, capturesBackground: hooks.capturesBackground, checkpoints: hooks.checkpoints)
@@ -489,7 +482,7 @@ enum TranslationPipeline {
         return back
     }
 
-    private static func erase(_ page: PipelinePage, paintable: [PipelineBlock], kept: [PipelineBlock] = [], layout: [PipelineLayoutRegion],
+    private static func erase(_ page: PipelinePage, paintable: [PipelineBlock], kept: [PipelineBlock], layout: [PipelineLayoutRegion],
                               raster: PipelineRasterHandoff?, models: PipelineModels, rank: @escaping @Sendable () -> Int,
                               capturesBackground: Bool, keepsSource: Bool = false,
                               checkpoints: PipelineCheckpoints? = nil) async -> Erased {
