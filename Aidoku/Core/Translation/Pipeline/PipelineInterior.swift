@@ -55,30 +55,16 @@ enum PipelineInterior {
         return blocks.enumerated().map { index, block in
             var block = block
             block.panel = limitBounds(block, layout: layout)
-            guard block.role != .background, let start = cells(block.bounds) else { return block }
-            var candidates: [CGRect] = []
-            var spans: PipelineRowSpans?
+            // A detected balloon only bounds the growth (`grow`); its inscribed rectangle is a side-model feature.
             let others = blocks.indices.filter { $0 != index }.compactMap { textCells[$0] }
-            if let (interior, rows) = grow(block, start: start, grid: grid,
-                                           bounds: block.panel, avoid: avoided(block, layout: layout), others: others) {
-                candidates.append(grid.rect(interior))
-                if let rows {
-                    spans = PipelineRowSpans(top: CGFloat(rows.first) / sy, step: 1 / sy, centre: (CGFloat(rows.centre) + 0.5) / sx,
-                                       halfWidths: rows.halves.map { CGFloat($0) / sx })
-                }
+            guard block.role != .background, let start = cells(block.bounds),
+                  let (interior, rows) = grow(block, start: start, grid: grid, bounds: block.panel,
+                                              avoid: avoided(block, layout: layout), others: others) else { return block }
+            block.balloon = grid.rect(interior).union(block.bounds)
+            block.rows = rows.map {
+                PipelineRowSpans(top: CGFloat($0.first) / sy, step: 1 / sy, centre: (CGFloat($0.centre) + 0.5) / sx,
+                                 halfWidths: $0.halves.map { CGFloat($0) / sx })
             }
-            // A detected balloon holding no other text: the rectangle inscribed in its ellipse.
-            if let balloon = block.balloon, !blocks.indices.contains(where: { other in
-                other != index && blocks[other].role != .background && blocks[other].bounds.intersects(balloon)
-            }) {
-                candidates.append(balloon.insetBy(dx: balloon.width * (1 - ellipseInscribed) / 2,
-                                                  dy: balloon.height * (1 - ellipseInscribed) / 2))
-            }
-            guard let best = candidates.map({ $0.union(block.bounds) })
-                .max(by: { $0.width * $0.height < $1.width * $1.height }) else { return block }
-            block.balloon = best
-            // Row spans only describe the pixel-grown interior.
-            block.rows = candidates.first.map { $0.union(block.bounds) == best } == true ? spans : nil
             return block
         }
     }

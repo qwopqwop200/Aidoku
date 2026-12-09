@@ -32,8 +32,7 @@ struct PipelineLineKeep: Decodable, Sendable {
         let scale = PipelineTuning.current.lineKeepScale
         guard let model = shared, !lines.isEmpty, scale > 0 else { return lines }
         let rows = features(lines, layout: layout, pageSize: pageSize)
-        let threshold = scale == 1 ? model.threshold : model.threshold * scale
-        return zip(lines, rows).compactMap { model.probability($1) >= threshold ? $0 : nil }
+        return zip(lines, rows).compactMap { model.probability($1) >= model.threshold * scale ? $0 : nil }
     }
 
     // MARK: features (order of `features` in the JSON; Python reference Scripts/pipeline/tools/retrain/linekeep/features.py)

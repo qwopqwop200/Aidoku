@@ -52,8 +52,8 @@ enum PipelineLineEnds {
                         regions: [PipelineLayoutRegion], forest: PipelineStyleForest,
                         classifier: PipelineLineEndClassifier? = nil) -> (Double, Double)? {
         let b = line.bounds
+        guard PipelineRemovalMask.corners(b).allSatisfy(PipelineRemovalMask.isUsable) else { return nil }
         let x0 = Double(b.minX), y0 = Double(b.minY), x1 = Double(b.maxX), y1 = Double(b.maxY)
-        guard [x0, y0, x1, y1].allSatisfy({ $0.isFinite && abs($0) <= 1_000_000 }) else { return nil }
         let vertical = b.height >= b.width
         let thickness = vertical ? x1 - x0 : y1 - y0
         guard thickness > 0, thickness <= PipelineRemovalMask.maximumThickness else { return nil }

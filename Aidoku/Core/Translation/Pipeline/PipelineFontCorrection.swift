@@ -62,7 +62,7 @@ enum PipelineFontCorrection {
             var size = a0
             if isLatin(indices.map { blocks[$0] }) {
                 size = a0 + latin
-            } else if let lines = pitches[group], !lines.isEmpty {
+            } else if let lines = pitches[group] {
                 let p = weightedMedian(lines)
                 let spread = weightedMedian(lines.map { (abs($0.value - p), $0.weight) })
                 let n = lines.reduce(0) { $0 + $1.weight }

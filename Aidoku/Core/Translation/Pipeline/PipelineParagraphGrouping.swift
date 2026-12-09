@@ -251,17 +251,15 @@ enum PipelineParagraphGrouping {
             let stackedPiece = c.kind == .stacked && a.vertical && sameText && junk == 0
             if let ratio = model?.pitchRatio, c.kind == .next, !a.vertical, min(a.cjk, b.cjk) >= 0.5, min(a.letters, b.letters) >= 2,
                max(a.pitch, b.pitch) > ratio * min(a.pitch, b.pitch) { continue }
-            // Stage 1: obvious joins. The nearest next column (the fallback link: no junk, no RF region apart) within 0.6
-            // widths joins (page 0723: a one-letter column 0.56 widths off, which the model read 0.12).
-            var core = stackedPiece || (isFallback && a.vertical && gap < 0.6)
+            // Stage 1: obvious joins. The nearest next column or row (the fallback link: no junk, no RF region apart) within
+            // 0.6 widths joins, a row only with its head aligned (page 0723: a one-letter column 0.56 widths off, which the
+            // model read 0.12; page 0392: a two-row title the layout detector boxed as neither text nor balloon).
+            var core = stackedPiece || (isFallback && gap < 0.6 && (a.vertical || head < 0.15))
             core = core || (c.kind == .overlap && junk == 0 && wr < 2 && ov >= 0.8 && !regionsDiffer)
             core = core || (c.kind != .stacked && junk == 1 && ov >= 0.8 && gap < 0.5 && wr < 1.3)
-            // Horizontal rows touching edge to edge, heads aligned and one thickness, with no RF box to say otherwise, are one
-            // paragraph (page 0392: a two-row title the layout detector boxed as neither text nor balloon, so the resolver read 0.21).
-            core = core || (c.kind == .next && !a.vertical && junk == 0 && abs(gap) < 0.1 && head < 0.15 && wr < 1.1 && ov >= 0.9
-                && !regionsDiffer)
-            // The detector's multi-line box beside its own text box's lines, level with them (page 0314).
-            core = core || (wr > 3 && sameBox && c.kind != .stacked && ov >= 0.9 && gap < 0.45)
+            // Lines of one RF text box and one balloon, level and close, are one paragraph (page 0314: the detector's
+            // multi-line box beside its own text box's lines).
+            core = core || (sameBox && c.kind != .stacked && ov >= 0.9 && gap < 0.45)
             // Stage 2 on link-like pairs (a column further away never joins directly); stage 3 in the unsure band.
             let eligible = c.kind != .next || min(rankI, rankJ) <= 0.3 || isFallback
             var p: CGFloat = 1, resolved = isFallback
@@ -417,8 +415,8 @@ enum PipelineParagraphGrouping {
         } ? sorted : nil
     }
 
-    /// Correct only order within a contiguous run of one unambiguous column (a one-column paragraph is one run).
-    /// Cross-column run order and grouping are untouched.
+    /// Correct only order within a contiguous run of one column (pieces chained by shared strips) whose pieces read
+    /// top-down without overlap (a one-column paragraph is one run). Cross-column run order and grouping are untouched.
     private static func orderColumnRuns(_ legacy: [Int], along: [[CGFloat]], cross: [[CGFloat]]) -> [Int] {
         var parents = Array(legacy.indices)
         func root(_ i: Int) -> Int {
@@ -432,17 +430,11 @@ enum PipelineParagraphGrouping {
                 parents[b] = a
             }
         }
-        let columns = Dictionary(grouping: Array(parents.indices), by: root)
-        var lane = [Int?](repeating: nil, count: parents.count)
-        for (id, column) in columns where column.count > 1 {
-            // Pairwise overlaps may chain across columns; require a common strip.
-            guard commonColumn(column, cross: cross), orderedDisjoint(column, along: along) != nil else { continue }
-            for index in column { lane[index] = id }
-        }
+        let lane = parents.indices.map(root)
         var order = legacy
         var start = 0
         while start < legacy.count {
-            guard let id = lane[legacy[start]] else { start += 1; continue }
+            let id = lane[legacy[start]]
             var end = start + 1
             while end < legacy.count && lane[legacy[end]] == id { end += 1 }
             if end - start > 1, let sorted = orderedDisjoint(Array(legacy[start..<end]), along: along) {
@@ -457,20 +449,17 @@ enum PipelineParagraphGrouping {
     /// column at most 1/1.5 as wide, just right of ONE kanji column and within its extent, is
     /// erased with that host and never translated, unless it continues another column end to end.
     private static func rubyRails(_ inputs: [Input]) -> [Int: Int] {
-        func kana(_ s: Unicode.Scalar) -> Bool {
-            (0x3041...0x3096).contains(s.value) || (0x30A1...0x30FA).contains(s.value) || [0x3099, 0x309A, 0x30FC].contains(s.value)
-        }
         func kanji(_ s: Unicode.Scalar) -> Bool { (0x3400...0x9FFF).contains(s.value) || (0xF900...0xFAFF).contains(s.value) }
         let boxes = inputs.map { bounds($0.polygon) }
         var rails: [Int: Int] = [:]
         for (i, rail) in inputs.enumerated() where rail.vertical {
             let c = boxes[i], text = rail.source.unicodeScalars
-            guard c.height > c.width, !text.isEmpty, text.allSatisfy(kana) else { continue }
+            guard c.height > c.width, !text.isEmpty, text.allSatisfy(PipelineReplyText.isKana) else { continue }
             let hosts = inputs.indices.filter { j in
                 let h = boxes[j], size = h.width, gap = c.minX - h.maxX
                 return j != i && inputs[j].vertical && h.height > size && c.width*1.5 <= size
                     && inputs[j].source.unicodeScalars.contains(where: kanji)
-                    && gap >= -size/4 && gap <= size/2 && c.midX > h.maxX - size/4
+                    && gap >= -size/4 && gap <= size/2
                     && c.minY >= h.minY - size/4 && c.maxY <= h.maxY + size/4
             }
             guard hosts.count == 1, let host = hosts.first else { continue }

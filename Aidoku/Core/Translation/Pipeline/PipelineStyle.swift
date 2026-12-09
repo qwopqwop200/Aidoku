@@ -97,12 +97,9 @@ enum PipelineSimpleFont {
             let width = Double(block.bounds.width), height = Double(block.bounds.height)
             let count = max(1, block.sourceText.unicodeScalars.count)
             weights.append(Double(count))
-            let prior: Double
-            if width.isFinite, height.isFinite, width > 0, height > 0 {
-                prior = max(8, min(min(width, height), (width * height / Double(count)).squareRoot()))
-            } else {
-                prior = 8
-            }
+            // An empty box falls to the 8 px floor like a tiny one.
+            let prior = width.isFinite && height.isFinite
+                ? max(8, min(min(width, height), (width * height / Double(count)).squareRoot())) : 8
             let member = memberShortMedian(block.lines.map(\.polygon)) ?? prior
             members.append(member)
             values.append(max(1, scale * prior + memberShortScale * member + bias))
@@ -152,14 +149,7 @@ enum PipelineSimpleFont {
     static func memberShortMedian(_ polygons: [[CGPoint]]) -> Double? {
         let boxes = polygons.filter { (3...256).contains($0.count) }.compactMap(minimumAreaBox)
         guard !boxes.isEmpty else { return nil }
-        let sorted = boxes.sorted { $0.short != $1.short ? $0.short < $1.short : $0.area < $1.area }
-        let half = sorted.reduce(0) { $0 + $1.area } * 0.5
-        var cumulative: Double = 0
-        for box in sorted {
-            cumulative += box.area
-            if cumulative >= half { return box.short }
-        }
-        return sorted.last?.short
+        return PipelineFontCorrection.weightedMedian(boxes.map { ($0.short, $0.area) })
     }
 
     private static func minimumAreaBox(_ polygon: [CGPoint]) -> (short: Double, area: Double)? {
@@ -383,7 +373,7 @@ enum PipelineStyleEstimator {
         for j in 0..<interiorClusterCount {
             var cluster = PipelineStyleFeatures.Cluster()
             cluster.interior = true
-            if interiorCount >= 16 { measureExtra(interiorMembers[j], into: &cluster) }
+            measureExtra(interiorMembers[j], into: &cluster) // no members below 16 interior pixels
             result.clusters.append(cluster)
         }
         // Ring profiles read only the colour, cluster and line-distance planes.
@@ -801,7 +791,7 @@ enum PipelineStyleEstimator {
         c.coreCount = total
         c.strokeWidth = 2 * Double(count) / Double(max(1, perimeter)) / s
         if useHistogram {
-            c.exteriorDistance = squaredHistogramMedian(histogram, count: count) / s
+            c.exteriorDistance = histogramMedian(histogram, count: count) { Double($0).squareRoot() } / s
         } else {
             // sqrt is monotone: the k-th smallest root is the root of the k-th smallest squared distance.
             var values = crop.exteriorDistance2.withUnsafeBufferPointer { dist in members.map { dist[$0] } }
@@ -1000,12 +990,14 @@ enum PipelineStyleEstimator {
 
     /// CIE Lab of an sRGB colour (D65).
     static func lab(_ c: [Double]) -> [Double] {
-        func linear(_ v: Double) -> Double {
-            let c = v / 255
-            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-        }
         let l = lab(linear: linear(c[0]), linear(c[1]), linear(c[2]))
         return [l.0, l.1, l.2]
+    }
+
+    /// sRGB channel value (0-255) to linear light.
+    static func linear(_ v: Double) -> Double {
+        let c = v / 255
+        return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
     }
 
     /// `lab` of linearised channels.
@@ -1029,10 +1021,7 @@ enum PipelineStyleEstimator {
     /// each peak's colour is the channel median of the pixels in its 3x3x3 bins. Thin lettering blends
     /// its ink with the outline, so the k-means cores can miss the ink while a peak still sits on it.
     /// `lab`'s channel linearisation of each byte value.
-    static let linearTable: [Double] = (0..<256).map { v in
-        let c = Double(v) / 255
-        return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-    }
+    static let linearTable: [Double] = (0..<256).map { linear(Double($0)) }
 
     static func densityPeaks(_ crop: Crop) -> [PipelineStyleFeatures.Mode] {
         var lineIndices: [Int] = []
@@ -1137,15 +1126,9 @@ enum PipelineStyleEstimator {
         (0..<3).map { histogramMedian(Array(histograms[(256 * $0)..<(256 * $0 + 256)]), count: count) }
     }
 
-    /// numpy-style median (mean of the two middle values) of a value histogram.
-    static func histogramMedian(_ histogram: [Int], count: Int) -> Double {
-        func kth(_ k: Int) -> Int { histogramRank(histogram, k) }
-        return count % 2 == 1 ? Double(kth(count / 2)) : Double(kth(count / 2 - 1) + kth(count / 2)) / 2
-    }
-
-    /// Median of sqrt(value) over a histogram of squared distances.
-    static func squaredHistogramMedian(_ histogram: [Int], count: Int) -> Double {
-        func kth(_ k: Int) -> Double { Double(histogramRank(histogram, k)).squareRoot() }
+    /// numpy-style median (mean of the two middle values) of `value` over a value histogram.
+    static func histogramMedian(_ histogram: [Int], count: Int, _ value: (Int) -> Double = { Double($0) }) -> Double {
+        func kth(_ k: Int) -> Double { value(histogramRank(histogram, k)) }
         return count % 2 == 1 ? kth(count / 2) : (kth(count / 2 - 1) + kth(count / 2)) / 2
     }
 
@@ -1218,7 +1201,7 @@ extension PipelineStyleEstimator {
             pool = bigIDs.isEmpty ? ids : bigIDs
             maxDistance = pool.map { cl[$0].exteriorDistance }.max() ?? 0
             let plain = ids.filter { $0 < PipelineStyleEstimator.plainCandidates }
-            background = plain.first.map { first in plain.reduce(first) { cl[$1].inRing > cl[$0].inRing ? $1 : $0 } }
+            background = plain.max { cl[$0].inRing < cl[$1].inRing }
             luminances = cl.map { PipelineStyleEstimator.luminance($0.core) }
         }
     }
@@ -1308,13 +1291,12 @@ extension PipelineStyleEstimator {
         let limit = max(3, 0.22 * f.font)
         let nearRings = rings.filter { $0.distance >= 1.5 && $0.distance <= limit }
         let near = nearRings.isEmpty ? [rings[0]] : nearRings
-        var peakIndex = 0, peakScore = -Double.infinity
+        var peakIndex = 0, step = -Double.infinity
         for (index, ring) in near.enumerated() {
             let score = halo(ring.median, far: far.median, fill: fill)
-            if score > peakScore { peakIndex = index; peakScore = score }
+            if score > step { peakIndex = index; step = score }
         }
         let peak = near[peakIndex], colour = peak.median
-        let step = peakScore
         var width: Double = 0, seen = false
         for ring in rings {
             if ring.distance == peak.distance { seen = true }
@@ -1547,13 +1529,14 @@ enum PipelineStyleConsistency {
             guard group.count >= 2 else { continue }
             let outlined = group.filter { styles[$0].strokeColor != nil }
             let fill = medoid(group) { d[$0 * n + $1] } ?? group[0]
-            let strokeMedoid = medoid(outlined) { deltaE(styles[$0].strokeColor!, styles[$1].strokeColor!) }
-            let outline = 2 * outlined.count >= group.count
+            // The majority outline: the medoid stroke among outlined members, else none.
+            let stroke = 2 * outlined.count >= group.count
+                ? medoid(outlined) { deltaE(styles[$0].strokeColor!, styles[$1].strokeColor!) } : nil
             let ratio = PipelineRemovalMask.median(outlined.map { Double(styles[$0].strokeWidth) / max(1, Double(styles[$0].fontPixels)) })
             for index in group {
                 result[index].textColor = styles[fill].textColor
-                if outline, let strokeMedoid {
-                    result[index].strokeColor = styles[strokeMedoid].strokeColor
+                if let stroke {
+                    result[index].strokeColor = styles[stroke].strokeColor
                     result[index].strokeWidth = CGFloat(ratio * Double(styles[index].fontPixels))
                 } else {
                     result[index].strokeColor = nil

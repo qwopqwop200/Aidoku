@@ -41,22 +41,16 @@ enum PipelineRemovalMask {
     static func spare(_ mask: inout [UInt8], width: Int, height: Int, kept: [PipelineBlock], erased: [PipelineBlock]) {
         guard mask.count == width * height else { return }
         let page = CGRect(x: 0, y: 0, width: width, height: height)
-        for line in spared(kept: kept, erased: erased) {
+        let lines = erased.flatMap(\.lines).map(\.bounds)
+        for line in kept.flatMap(\.lines).map(\.bounds) {
+            let covering = lines.filter { $0.intersects(line) }
+            let area = line.width * line.height
+            guard area > 0, !covering.isEmpty, covering.allSatisfy({ $0.width * $0.height >= oversizedLine * area }) else { continue }
             let box = line.insetBy(dx: -2, dy: -2).intersection(page).integral
             guard !box.isNull, box.width >= 1, box.height >= 1 else { continue }
             for y in Int(box.minY)..<min(height, Int(box.maxY)) {
                 for x in Int(box.minX)..<min(width, Int(box.maxX)) { mask[y * width + x] = 0 }
             }
-        }
-    }
-
-    /// The kept lines `spare` leaves unerased, in order (equal lists spare the same pixels).
-    static func spared(kept: [PipelineBlock], erased: [PipelineBlock]) -> [CGRect] {
-        let lines = erased.flatMap(\.lines).map(\.bounds)
-        return kept.flatMap(\.lines).map(\.bounds).filter { line in
-            let area = line.width * line.height
-            let covering = lines.filter { $0.intersects(line) }
-            return area > 0 && !covering.isEmpty && covering.allSatisfy { $0.width * $0.height >= oversizedLine * area }
         }
     }
 
@@ -210,7 +204,7 @@ enum PipelineRemovalMask {
         let thickness = min(maximumThickness, max(1, median(polygons.map(minimumRectSide))))
         let roiRadius = max(roiMinimum, roundEven(roiScale * thickness))
         // Context beyond the ROI: about 0.6 T (the frame the classifier was fit on).
-        let context = max(4, roundEven(0.6 * thickness), 2 * max(3, roundEven(0.25 * thickness) | 1), outputDilation)
+        let context = max(6, roundEven(0.6 * thickness), 2 * (roundEven(0.25 * thickness) | 1), outputDilation)
         let pad = roiRadius + context + 4
         let along = CGFloat(lineEndExtension * thickness)
         let lineEnds = block.lines.map { line in

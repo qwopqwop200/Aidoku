@@ -242,10 +242,9 @@ extension PipelineGrouping {
                 // One column broken in two, one piece under the other (page 0193): same x span and line width,
                 // touching or overlapping.
                 let across = min(a.maxX, b.maxX) - max(a.minX, b.minX)
-                if blocks[i].role != .sfx, blocks[j].role != .sfx, across >= columnStack * min(a.width, b.width),
+                if across >= columnStack * min(a.width, b.width), max(a.minY, b.minY) - min(a.maxY, b.maxY) <= columnStackGap * e,
                    let wa = blocks[i].lines.map(\.bounds.width).max(), let wb = blocks[j].lines.map(\.bounds.width).max(),
-                   max(wa, wb) / max(1, min(wa, wb)) <= columnWidth,
-                   max(a.minY, b.minY) - min(a.maxY, b.maxY) <= columnStackGap * min(wa, wb) {
+                   max(wa, wb) / max(1, min(wa, wb)) <= columnWidth {
                     parent[root(j)] = root(i)
                     merged = true
                     continue

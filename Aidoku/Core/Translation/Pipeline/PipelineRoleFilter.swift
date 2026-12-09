@@ -36,12 +36,12 @@ enum PipelineRoleFilter {
     static func keepsSource(_ block: PipelineBlock) -> Bool {
         let text = block.sourceText
         let letters = text.filter { $0.isLetter || $0.isNumber }.count
-        if block.role == .sfx, letters < sfxSpeechLetters, !text.contains(where: "「」『』".contains) { return true }
-        // Marks alone ("…", "!") outside speech brackets are left as drawn: outside a detected balloon they are a sound
-        // effect or specks, and one mark in a box about one glyph square reads the same untranslated.
+        // Outside speech brackets, short SFX is left as drawn, and so are marks alone ("…", "!"): outside a detected
+        // balloon they are a sound effect or specks, and one mark in a box about one glyph square reads the same untranslated.
         let marks = text.filter { !$0.isWhitespace }
-        if letters == 0, !marks.isEmpty, !text.contains(where: "「」『』".contains), block.detectedBalloon == nil
-            || marks.count == 1 && max(block.bounds.width, block.bounds.height) <= 1.5 * min(block.bounds.width, block.bounds.height) {
+        if !text.contains(where: "「」『』".contains), block.role == .sfx && letters < sfxSpeechLetters
+            || letters == 0 && !marks.isEmpty && (block.detectedBalloon == nil || marks.count == 1
+                && max(block.bounds.width, block.bounds.height) <= 1.5 * min(block.bounds.width, block.bounds.height)) {
             return true
         }
         // Short Latin text the LLM calls speech is painted; digits alone (page numbers) stay source.
@@ -86,7 +86,6 @@ enum PipelineRoleFilter {
             // (page 0447: a 12-letter line in its balloon left untranslated; pages 0191, 0488, 0558, 0559, 0661, 0817 hold 4 to 9-letter background left as drawn).
             let letters = block.sourceText.filter { $0.isLetter || $0.isNumber }.count
             let boxed = block.role == .background && block.detectedBalloon != nil && letters >= 10
-                && !(block.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             guard speech || lettering(block) || boxed else { return block }
             var block = block
             block.role = .dialogue
@@ -119,18 +118,15 @@ enum PipelineRoleFilter {
                                 log(1 + CGFloat(characters)), confidence, block.role == .narration ? 1 : 0,
                                 log(1 + CGFloat(block.lines.count))]
             let z = zip(x, artWeights).reduce(artBias) { $0 + $1.0 * $1.1 }
-            guard 1 / (1 + exp(-z)) >= artAbove || misread(block, confidence: confidence) else { return block }
+            // Also art or a Japanese misread: a vertical column read without kana or Han, under 0.5 mean OCR confidence,
+            // outside any detected balloon (pages 0005, 0121, 0473).
+            let misread = block.vertical && confidence < 0.5 && block.detectedBalloon == nil
+                && !block.sourceText.unicodeScalars.contains(where: PipelineReplyText.isJapanese)
+            guard 1 / (1 + exp(-z)) >= artAbove || misread else { return block }
             var block = block
             block.role = .background
             return block
         }
-    }
-
-    /// A vertical column read without kana or Han, under 0.5 mean OCR confidence,
-    /// outside any detected balloon: art or Japanese misread, not text to translate (pages 0005, 0121, 0473).
-    static func misread(_ block: PipelineBlock, confidence: CGFloat) -> Bool {
-        block.vertical && confidence < 0.5 && block.detectedBalloon == nil
-            && !block.sourceText.unicodeScalars.contains(where: PipelineReplyText.isJapanese)
     }
 
     /// numpy-style median (mean of the two middle values); 0 when empty.
@@ -166,7 +162,7 @@ enum PipelineRoleFilter {
     /// The two text-content fragment rules (scalars, as fit; the caller checked balloon and length).
     static func isTextFragment(_ block: PipelineBlock, confidence: Float, layout: [PipelineLayoutRegion]) -> Bool {
         let scalars = block.sourceText.unicodeScalars.filter { !$0.properties.isWhitespace }
-        guard !scalars.isEmpty, scalars.count <= fragmentCharacters else { return false }
+        guard !scalars.isEmpty else { return false }
         func isHan(_ v: UInt32) -> Bool {
             (0x3400...0x9FFF).contains(v) || (0xF900...0xFAFF).contains(v) || (0x20000...0x323AF).contains(v)
         }

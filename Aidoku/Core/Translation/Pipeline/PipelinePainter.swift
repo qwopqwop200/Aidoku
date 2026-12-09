@@ -171,8 +171,6 @@ enum PipelinePainter {
 
     /// Minimum contrast (WCAG ratio) of the painted text against the restored background (`paintContrast`).
     static var minimumContrast: CGFloat { PipelineTuning.current.paintContrast }
-    /// Width of an added legibility halo (fits the item clip, 2 px outside the frame).
-    static func haloWidth(_ fontPixels: CGFloat) -> CGFloat { min(2, max(1, fontPixels * 0.06)) }
     /// Share of the frame's samples on low-contrast ground that earns the text an outline.
     static let mixedShare: CGFloat = 0.1
     /// Text this large (px) takes a `largeHaloEm` halo on mixed ground instead of 2 px.
@@ -279,8 +277,8 @@ enum PipelinePainter {
         // Large text keeps a halo in proportion: from `largeHalo` on mixed ground (page 0200: 2 px lost round 79 px letters
         // over art), from `camouflagedHalo` on its own colour (pages 0256, 0425: 2 px round 50 px orange on orange art).
         let large = mixed ? fontPixels >= largeHalo : fontPixels >= camouflagedHalo && contrast(text, background) < camouflaged
-        // Otherwise a partly covered frame takes the widest halo the clip holds: its ground changes under the line.
-        return (fill, edge, max(width, large ? fontPixels * largeHaloEm : mixed ? 2 : haloWidth(fontPixels)))
+        // Otherwise a 2 px halo.
+        return (fill, edge, max(width, large ? fontPixels * largeHaloEm : 2))
     }
 
     /// The outline colour most of the page's outlined source lettering uses (nil when none has one).
@@ -345,7 +343,7 @@ enum PipelinePainter {
         }
         var count = 0, edges = 0, sum: CGFloat = 0, squares: CGFloat = 0
         for y in y0..<y1 {
-            for x in x0..<x1 where !holes.contains(where: { x >= max(0, $0.0) && x < $0.2 && y >= max(0, $0.1) && y < $0.3 }) {
+            for x in x0..<x1 where !holes.contains(where: { x >= $0.0 && x < $0.2 && y >= $0.1 && y < $0.3 }) {
                 let v = luma(x, y)
                 let step = max(x > 0 ? abs(v - luma(x - 1, y)) : 0, y > 0 ? abs(v - luma(x, y - 1)) : 0)
                 count += 1; sum += v; squares += v * v
