@@ -255,6 +255,11 @@ enum TranslationPipeline {
             guard block.role != .background, predicted?.contains(block.id) ?? true else { return block }
             var block = block
             block.translation = block.sourceText
+            // Short text S1 hardly sees as text (under the lettering bar) is mostly an sfx S5 keeps as drawn.
+            var sound = block
+            sound.role = .sfx
+            if PipelineRoleFilter.keepsSource(sound),
+               PipelineRoleFilter.evidence(.text, block.bounds, layout) < PipelineRoleFilter.letteringText { block = sound }
             return block
         }
         let likely = Set(settled(expected, interior: candidates, layout: layout).filter(PipelineLayout.isPaintable).map(\.id))
