@@ -21,9 +21,11 @@ enum PipelineTranslation {
             RemoteTranslationSegment(id: segmentID(block), text: block.sourceText,
                 bounds: normalizedBounds(block.bounds, pageSize: pageSize))
         }
-        return stride(from: 0, to: segments.count, by: RemoteTranslationRequest.maximumSegments).map { start in
+        // Over the cap, the page is split into equal requests (33 -> 17 + 16, not 32 + 1).
+        let parts = (segments.count + RemoteTranslationRequest.maximumSegments - 1) / RemoteTranslationRequest.maximumSegments
+        return (0..<parts).map { part in
             var request = RemoteTranslationRequest(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
-                segments: Array(segments[start..<min(segments.count, start + RemoteTranslationRequest.maximumSegments)]))
+                segments: Array(segments[part * segments.count / parts..<(part + 1) * segments.count / parts]))
             request.imageJPEG = imageJPEG
             request.filtersSFX = true
             request.filtersBackground = true

@@ -144,7 +144,7 @@ private final class TranslationImageDigestMemo: @unchecked Sendable {
 
 struct RemoteTranslationRequest: Codable, Hashable, Sendable {
     static let singleSegmentID = "segment-0"
-    static let maximumSegments = 64
+    static let maximumSegments = 32
     static let maximumSegmentIDBytes = 128
     static let maximumSegmentTextBytes = 16 * 1024
     static let maximumSourceBytes = 128 * 1024

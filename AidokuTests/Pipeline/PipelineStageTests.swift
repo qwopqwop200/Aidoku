@@ -1222,6 +1222,18 @@ struct PipelineStageTests {
         }
     }
 
+    @Test func pageRequestsSplitEvenlyOverTheSegmentCap() {
+        func sizes(_ count: Int) -> [Int] {
+            let blocks = (0..<count).map { PipelineBlock(id: $0, lines: [], bounds: CGRect(x: 0, y: CGFloat($0) * 10, width: 10, height: 10),
+                                                        polygon: [], vertical: true, readingOrder: $0, sourceText: "文") }
+            return PipelineTranslation.requests(for: blocks, pageSize: CGSize(width: 100, height: 1_000), sourceLanguage: "ja",
+                                                targetLanguage: "ko", imageJPEG: nil).map(\.segments.count)
+        }
+        let cap = RemoteTranslationRequest.maximumSegments
+        #expect(sizes(0) == [] && sizes(cap) == [cap])
+        #expect(sizes(cap + 1) == [cap / 2, cap / 2 + 1] && sizes(2 * cap + 1).max()! - sizes(2 * cap + 1).min()! <= 1)
+    }
+
     @Test func tallPageBandsEndAtQuietRowsAndKeepAPageShape() {
         // Quiet rows at 900 and 2_000 of a 3_000-row strip, bands aimed at 1_000 rows.
         let bands = ReaderTranslationTallPage.bands(height: 3_000, band: 1_000) { [900, 2_000].contains($0) ? 0 : 1 }
