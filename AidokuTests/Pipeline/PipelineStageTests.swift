@@ -1222,6 +1222,15 @@ struct PipelineStageTests {
         }
     }
 
+    @Test func tallPageBandsEndAtQuietRowsAndKeepAPageShape() {
+        // Quiet rows at 900 and 2_000 of a 3_000-row strip, bands aimed at 1_000 rows.
+        let bands = ReaderTranslationTallPage.bands(height: 3_000, band: 1_000) { [900, 2_000].contains($0) ? 0 : 1 }
+        #expect(bands == [0..<900, 900..<2_000, 2_000..<3_000])
+        // No quiet row: cuts land on the target height; a short rest joins the last band.
+        #expect(ReaderTranslationTallPage.bands(height: 2_300, band: 1_000) { _ in 1 } == [0..<1_000, 1_000..<2_300])
+        #expect(ReaderTranslationTallPage.bands(height: 1_400, band: 1_000) { _ in 1 } == [0..<1_400])
+    }
+
     @Test func replayMatchesTextFirstThenContainedRegions() {
         func block(_ id: Int, _ text: String, _ rect: CGRect) -> PipelineBlock {
             PipelineBlock(id: id, lines: [], bounds: rect, polygon: [], vertical: true, readingOrder: id, sourceText: text)

@@ -97,8 +97,12 @@ extension ReaderTranslationPage {
                 }.value
                 try Task.checkCancellation()
                 guard let pixels else { throw NativeCoreMLDetectorError.imageConversionFailed }
+                // A tall page shows each band as it finishes; a partial page is never "presented" (it is redone if left).
                 let output = try await ReaderTranslationPipelineService.shared.translatePage(
-                    pixels, cacheKey: key, persists: persistsCache, settings: settings, priority: .foreground)
+                    pixels, cacheKey: key, persists: persistsCache, settings: settings, priority: .foreground,
+                    partial: { [weak self] partial in
+                        await self?.displayPartial(partial, issued: issued, key: key, source: image, settings: settings)
+                    })
                 try Task.checkCancellation()
                 guard let self, generation == issued, pipelineIdentity == key, self.imageView?.image === image else { return }
                 pipelineTask = nil
@@ -123,6 +127,12 @@ extension ReaderTranslationPage {
                 onFailure(error)
             }
         }
+    }
+
+    private func displayPartial(_ partial: CGImage, issued: UUID, key: String, source: UIImage, settings: ReaderTranslationSettings) {
+        guard generation == issued, pipelineIdentity == key, imageView?.image === source else { return }
+        displayPipeline(UIImage(cgImage: partial, scale: source.scale, orientation: .up), source: source, settings: settings)
+        isPresentingPipeline = false
     }
 
     /// For a page leaving the viewport: a finished presentation stays attached.

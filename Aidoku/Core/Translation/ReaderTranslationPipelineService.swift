@@ -188,6 +188,19 @@ actor ReaderTranslationPipelineService {
     func cachedPage(cacheKey key: String, persists: Bool = true, source: CGImage? = nil) async -> CGImage? {
         if let image = memory.image(for: key) { return image }
         guard persists, let diskCache else { return nil }
+        // A tall page is stored as its bands.
+        if let source, case let bands = ReaderTranslationTallPage.bands(source), bands.count > 1 {
+            guard let canvas = ReaderTranslationTallPage.canvas(source) else { return nil }
+            for rows in bands {
+                guard let part = ReaderTranslationTallPage.crop(source, rows),
+                      let band = await storedPage(ReaderTranslationTallPage.bandKey(key, rows), cache: diskCache, source: part)
+                else { return nil }
+                ReaderTranslationTallPage.draw(band, rows: rows, into: canvas)
+            }
+            guard let image = canvas.makeImage() else { return nil }
+            remember(image, for: key)
+            return image
+        }
         return await storedPage(key, cache: diskCache, source: source)
     }
 
@@ -223,9 +236,15 @@ actor ReaderTranslationPipelineService {
     /// replayed through the pipeline and results are still stored, outside the shared memory cache.
     func translatePage(
         _ source: CGImage, cacheKey key: String?, persists: Bool = true, settings: ReaderTranslationSettings,
-        priority: TranslationRequestPriority = .foreground, reusesImage: Bool = true
+        priority: TranslationRequestPriority = .foreground, reusesImage: Bool = true,
+        partial: (@Sendable (CGImage) async -> Void)? = nil
     ) async throws -> PageOutput {
         try Task.checkCancellation()
+        let bands = ReaderTranslationTallPage.bands(source)
+        if bands.count > 1 {
+            return try await translateBands(source, bands: bands, cacheKey: key, persists: persists, settings: settings,
+                                            priority: priority, reusesImage: reusesImage, partial: partial)
+        }
         guard let key else { return try await compute(source, key: nil, persists: false, settings: settings, priority: priority) }
         guard reusesImage else {
             return try await compute(source, key: key, persists: persists, settings: settings, priority: priority, reusesImage: false)
@@ -253,6 +272,37 @@ actor ReaderTranslationPipelineService {
         defer { leave(key, flight, consumer) }
         // A cancelled consumer returns at once instead of waiting for the others' page.
         return try await PipelineResumeOnce.result(of: flight.task)
+    }
+
+    /// A tall page: each band runs as a page of its own (own cache rows) and is drawn over the source as it
+    /// finishes; `partial` gets the page after each band but the last.
+    private func translateBands(
+        _ source: CGImage, bands: [Range<Int>], cacheKey key: String?, persists: Bool, settings: ReaderTranslationSettings,
+        priority: TranslationRequestPriority, reusesImage: Bool, partial: (@Sendable (CGImage) async -> Void)?
+    ) async throws -> PageOutput {
+        if reusesImage, let key, let image = memory.image(for: key) { return PageOutput(image: image, timings: nil, fromCache: true) }
+        let parts = bands.compactMap { ReaderTranslationTallPage.crop(source, $0) }
+        guard parts.count == bands.count, let canvas = ReaderTranslationTallPage.canvas(source) else { throw Failure.imageUnavailable }
+        var timings = PipelineTimings(), fromCache = true, done = 0
+        try await withThrowingTaskGroup(of: (Range<Int>, PageOutput).self) { group in
+            for (rows, part) in zip(bands, parts) {
+                let bandKey = key.map { ReaderTranslationTallPage.bandKey($0, rows) }
+                group.addTask {
+                    (rows, try await self.translatePage(part, cacheKey: bandKey, persists: persists, settings: settings,
+                                                        priority: priority, reusesImage: reusesImage))
+                }
+            }
+            for try await (rows, output) in group {
+                ReaderTranslationTallPage.draw(output.image, rows: rows, into: canvas)
+                fromCache = fromCache && output.fromCache
+                timings.stages.merge(output.timings?.stages ?? [:], uniquingKeysWith: +)
+                done += 1
+                if done < bands.count, let partial, let image = canvas.makeImage() { await partial(image) }
+            }
+        }
+        guard let image = canvas.makeImage() else { throw Failure.imageUnavailable }
+        if reusesImage, let key { remember(image, for: key) }
+        return PageOutput(image: image, timings: fromCache ? nil : timings, fromCache: fromCache)
     }
 
     private func leave(_ key: String, _ flight: Flight, _ consumer: UUID) {

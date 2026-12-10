@@ -330,6 +330,54 @@ struct ReaderPipelineAdmissionTests {
         #expect(try await disk.statistics().payloadBytes - before < 512)
     }
 
+    /// A webtoon strip runs as page-shaped bands cut in its gutters and comes back at its own size.
+    @Test func tallPageRunsAsBandsCutInGutters() async throws {
+        let page = PipelineSyntheticPages.make(), gutter = 200
+        let width = page.width, height = 3 * page.height + 2 * gutter
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        for index in 0..<3 {
+            context.draw(page, in: CGRect(x: 0, y: index * (page.height + gutter), width: width, height: page.height))
+        }
+        let strip = try #require(context.makeImage())
+        let bands = ReaderTranslationTallPage.bands(strip)
+        #expect(bands.count == 3 && bands.first?.lowerBound == 0 && bands.last?.upperBound == height)
+        for cut in bands.dropFirst().map(\.lowerBound) {
+            #expect([page.height..<page.height + gutter, 2 * page.height + gutter..<2 * (page.height + gutter)].contains { $0.contains(cut) })
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PipelineTallPage-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = ReaderTranslationDiskCache(directory: root)
+        let calls = PipelineSentIDs()
+        let service = ReaderTranslationPipelineService(
+            translateBlocks: { blocks, _, _, _, _ in
+                calls.append([blocks.count])
+                return blocks.map { var output = $0; output.translation = "번역"; return output }
+            },
+            diskCache: disk, observesMemoryWarnings: false)
+        var settings = ReaderTranslationSettings(defaults: UserDefaults(suiteName: "PipelineTallPage-\(UUID())")!)
+        settings.sourceLanguage = "auto"
+        // Each band but the last is shown as it finishes.
+        let partials = PipelineSentIDs()
+        let output = try await service.translatePage(strip, cacheKey: "strip", settings: settings, partial: { image in
+            partials.append([image.height])
+        })
+        #expect(output.image.width == width && output.image.height == height)
+        #expect(calls.ids.count == 3 && partials.ids == [height, height])
+        #expect(try await service.translatePage(strip, cacheKey: "strip", settings: settings).fromCache)
+        // A new session rebuilds the strip from its stored bands, before any translation call.
+        let next = ReaderTranslationPipelineService(translateBlocks: { blocks, _, _, _, _ in blocks },
+                                                    diskCache: disk, observesMemoryWarnings: false)
+        var rebuilt: CGImage?
+        for _ in 0..<500 where rebuilt == nil {  // rows are written after the page is returned
+            rebuilt = await next.cachedPage(cacheKey: "strip", source: strip)
+            if rebuilt == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
+        #expect(rebuilt?.width == width && rebuilt?.height == height)
+    }
+
     /// A page left while its provider call runs and then shown again joins that call instead of paying twice.
     @Test func reenteredPageJoinsItsRunningProviderCall() async throws {
         let gate = PipelineGate(), calls = PipelineSentIDs()
