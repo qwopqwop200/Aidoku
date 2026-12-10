@@ -67,6 +67,9 @@ struct ReaderSettingsView: View {
                         NavigationLink(destination: ReaderTranslationSettingsView()) {
                             Label(NSLocalizedString("TRANSLATION_TITLE"), systemImage: "character.bubble")
                         }
+                        NavigationLink(destination: TranslationGlossaryView(key: TranslationGlossaryStore.key(mangaId))) {
+                            Label(NSLocalizedString("TRANSLATION_GLOSSARY"), systemImage: "character.book.closed")
+                        }
                     }
                 }
 

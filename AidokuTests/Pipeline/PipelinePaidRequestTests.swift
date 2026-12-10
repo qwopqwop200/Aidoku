@@ -147,6 +147,9 @@ struct PipelinePaidRequestTests {
     @Test func firstConnectionLossRetriesWithoutBackoff() {
         let lost = RemoteTranslationError.transport(.networkConnectionLost)
         #expect(ReaderTranslationService.retryDelay(after: lost, attempt: 0) == 0)
+        let limited = RemoteTranslationError.httpStatus(429, requestID: nil)
+        #expect(ReaderTranslationService.retryCount(after: limited) == 3 && ReaderTranslationService.retryCount(after: lost) == 2)
+        #expect(ReaderTranslationService.retryDelay(after: limited, attempt: 2) == 10_000_000_000)
         #expect(ReaderTranslationService.retryDelay(after: lost, attempt: 1) == 3_000_000_000)
         #expect(ReaderTranslationService.retryDelay(after: RemoteTranslationError.transport(.timedOut), attempt: 0)
             == 1_000_000_000)

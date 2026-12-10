@@ -149,6 +149,9 @@ actor ReaderTranslationService {
         let concurrency = PipelinePerformanceProfile.current.providerConcurrency(setting: settings.maximumConcurrentRequests)
         await limiter.setMaximumConcurrentRequests(concurrency)
         let client = client
+        // A series page reads its settled names and votes its reply's names (no extra request).
+        let glossaryKey = settings.glossaryKey
+        let glossary = if let glossaryKey { await TranslationGlossaryStore.shared.glossary(glossaryKey) } else { PipelineGlossary?.none }
         // Transient failures retry after 1 s and 3 s outside the permit; invalid responses once.
         var attempt = 0
         while true {
@@ -157,10 +160,13 @@ actor ReaderTranslationService {
                     try await PipelineTranslation.translate(
                         blocks, pageSize: pageSize, client: client, configuration: configuration,
                         fallback: settings.fallbackConfiguration, sourceLanguage: settings.sourceLanguage, targetLanguage: settings.targetLanguage,
-                        imageJPEG: imageJPEG)
+                        imageJPEG: imageJPEG, glossary: glossary) { terms in
+                            guard let glossaryKey else { return }
+                            Task { await TranslationGlossaryStore.shared.record(terms, into: glossaryKey) }
+                        }
                 }
             } catch {
-                guard attempt < Self.retryDelays.count, Self.isTransient(error, attempt: attempt), !Task.isCancelled else {
+                guard attempt < Self.retryCount(after: error), Self.isTransient(error, attempt: attempt), !Task.isCancelled else {
                     throw error
                 }
                 try await Task.sleep(nanoseconds: Self.retryDelay(after: error, attempt: attempt))
@@ -170,12 +176,22 @@ actor ReaderTranslationService {
     }
 
     static let retryDelays: [UInt64] = [1_000_000_000, 3_000_000_000]
+    /// A shared-pool rate limit (429) clears in seconds; an untranslated page costs more than the wait.
+    static let rateLimitDelays: [UInt64] = [2_000_000_000, 5_000_000_000, 10_000_000_000]
+
+    static func isRateLimit(_ error: Error) -> Bool {
+        if case .httpStatus(429, _)? = error as? RemoteTranslationError { return true }
+        return false
+    }
+
+    static func retryCount(after error: Error) -> Int { isRateLimit(error) ? rateLimitDelays.count : retryDelays.count }
 
     /// A first connection loss is usually a reused idle connection the server had closed; the
     /// retry opens a new one, so it need not wait. Other failures keep the 1 s / 3 s backoff.
     static func retryDelay(after error: Error, attempt: Int) -> UInt64 {
         if attempt == 0, case .transport(.networkConnectionLost)? = error as? RemoteTranslationError { return 0 }
-        return retryDelays[attempt]
+        if isRateLimit(error) { return rateLimitDelays[min(attempt, rateLimitDelays.count - 1)] }
+        return retryDelays[min(attempt, retryDelays.count - 1)]
     }
 
     /// Provider failures worth an automatic retry (a malformed response only on the first attempt).

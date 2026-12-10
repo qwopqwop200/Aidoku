@@ -534,6 +534,7 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         let generationID = TranslationHTTPCodec.isOpenRouter(configuration.baseURL)
             ? sanitizedRequestID(response.value(forHTTPHeaderField: "x-generation-id")) : nil
         let translations: [RemoteTranslatedSegment]
+        let terms = request.collectsTerms ? RemoteTranslationTermsBox() : nil
         do {
             translations = try isEventStream
                 ? TranslationHTTPCodec.streamedChatTranslations(
@@ -541,7 +542,7 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
                     sfxSourceTexts: sfxSources, backgroundSourceTexts: backgroundSources)
                 : TranslationHTTPCodec.responseTranslations(
                     from: body, protocol: configuration.apiProtocol, expectedSegmentIDs: expectedIDs,
-                    sfxSourceTexts: sfxSources, backgroundSourceTexts: backgroundSources)
+                    sfxSourceTexts: sfxSources, backgroundSourceTexts: backgroundSources, terms: terms)
         } catch let RemoteTranslationError.invalidResponse(reason) {
             if let generationID {
                 let truncated = RemoteTranslationError.isTruncation(RemoteTranslationError.invalidResponse(reason))
@@ -556,7 +557,8 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         Self.recordPhase("parse", segmentCount: segmentCount, since: parseStartedAt)
         try Task.checkCancellation()
         return ExchangeResult(
-            batch: RemoteTranslationBatchResult(translations: translations, source: .network, providerRequestID: requestID),
+            batch: RemoteTranslationBatchResult(translations: translations, source: .network, providerRequestID: requestID,
+                                                terms: terms?.terms ?? []),
             // Only custom, non-page requests use this hint; avoid re-decoding every page response.
             identifiesStructuredOutputServer: configuration.provider == .custom && request.translatesPageLettering != true &&
                 !chatOptions.compactStructuredOutput && !isEventStream &&

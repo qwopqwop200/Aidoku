@@ -1194,7 +1194,7 @@ struct PipelineStageTests {
         let request = RemoteTranslationRequest(sourceLanguage: "ja", targetLanguage: "ko", sourceText: "原文")
         let client = TruncatedOnceClient(failures: 1)
         let reply = try await PipelineTranslation.reply(request, client: client, configuration: configuration)
-        #expect(reply.count == 1)
+        #expect(reply.translations.count == 1)
         #expect(await client.seeds == [0, 1])
         // A second cut-off answer is not retried again.
         let stuck = TruncatedOnceClient(failures: 2)
@@ -1232,6 +1232,77 @@ struct PipelineStageTests {
         let cap = RemoteTranslationRequest.maximumSegments
         #expect(sizes(0) == [] && sizes(cap) == [cap])
         #expect(sizes(cap + 1) == [cap / 2, cap / 2 + 1] && sizes(2 * cap + 1).max()! - sizes(2 * cap + 1).min()! <= 1)
+    }
+
+    @Test func glossarySettlesNamesByVoteAndSendsOnlyThoseOnThePage() throws {
+        var glossary = PipelineGlossary()
+        func term(_ source: String, _ target: String) -> RemoteTranslationTerm { .init(source: source, target: target) }
+        // One vote per page; full-width and spaced forms are one name; one-character names are skipped.
+        glossary.record([term("ナル", "나루"), term("ナル", "나루"), term("景", "케이")])
+        #expect(glossary.page(["ナル"]).isEmpty)
+        glossary.record([term("ﾅﾙ", "나루"), term("ケイ タロウ", "케이타로")])
+        glossary.record([term("ケイタロウ", "케이타로"), term("ナル", "나르")])
+        #expect(glossary.page(["ナル!"]) == [term("ナル", "나루")])
+        #expect(glossary.page(["けいたろう", "ケイ・タロウ"]) == [term("ケイタロウ", "케이타로")])
+        // Over the cap an unsettled name goes before a settled one that was seen longer ago.
+        var full = PipelineGlossary()
+        full.record([term("ナル", "나루")]); full.record([term("ナル", "나루")])
+        for index in 0..<PipelineGlossary.maximumEntries { full.record([term("名前\(index)", "이름")]) }
+        #expect(full.entries.count == PipelineGlossary.maximumEntries && full.page(["ナル"]) == [term("ナル", "나루")])
+        #expect(full.entries["名前0"] == nil)
+        var spacing = PipelineGlossary()
+        spacing.record([term("平壌空港", "평양 공항")]); spacing.record([term("平壌空港", "평양공항")])
+        #expect(spacing.page(["平壌空港"]) == [term("平壌空港", "평양 공항")])
+        // A user's form wins over votes and is never evicted; a hidden name is never sent.
+        var edited = PipelineGlossary()
+        edited.record([term("ナル", "나루")]); edited.record([term("ナル", "나루")])
+        edited.pin("ナル", "나르"); edited.pin("ケイ", "케이")
+        #expect(edited.page(["ナルとケイ"]) == [term("ケイ", "케이"), term("ナル", "나르")])
+        edited.pin("ナル", nil); edited.hide("ケイ", true)
+        #expect(edited.page(["ナルとケイ"]) == [term("ナル", "나루")])
+        edited.hide("ナル", true)
+        #expect(edited.page(["ナル"]).isEmpty && edited.entries["ナル"] != nil)
+        // A tie settles nothing.
+        glossary.record([term("ケイタロウ", "게이타로"), term("ケイタロウ", "게이타로")])
+        glossary.record([term("ケイタロウ", "게이타로")])
+        #expect(glossary.page(["ケイタロウ"]).isEmpty)
+        // Phrases are not names: sentence punctuation or great length drops a term; a period inside a word does not.
+        var names = PipelineGlossary()
+        for _ in 0..<2 {
+            names.record([term("どうした?いきなり", "왜 그래? 갑자기"), term("高2剣道部の主将で,やること", "고2"),
+                          term(String(repeating: "長", count: 30), "길다"), term("J.K.ロウ", "J.K. 로우"), term("HINATA.1", "히나타.1")])
+        }
+        #expect(names.entries.keys.sorted() == ["J.K.ロウ"])
+        // A name inside a longer one is not sent when the longer form already spells it; a tie goes to the
+        // form agreeing with the settled names inside it.
+        var nested = PipelineGlossary()
+        for _ in 0..<2 {
+            nested.record([term("浦島", "우라시마"), term("景太郎", "케이타로"), term("浦島景太郎", "우라시마 케이타로"),
+                           term("ナル", "나루")])
+        }
+        #expect(nested.page(["浦島景太郎とナル", "浦島"]) == [term("ナル", "나루"), term("浦島景太郎", "우라시마 케이타로")])
+        #expect(nested.page(["景太郎"]) == [term("景太郎", "케이타로")])
+        nested.record([term("浦島ナル", "우라시마 나루")]); nested.record([term("浦島ナル", "우라시마 나루")])
+        nested.record([term("浦島ナル", "우라시마 나르")]); nested.record([term("浦島ナル", "우라시마 나르")])
+        #expect(nested.page(["浦島ナル"]) == [term("浦島ナル", "우라시마 나루")])
+
+        // The page request asks for terms and carries the matching names; the reply's terms come back.
+        let block = PipelineBlock(id: 0, lines: [], bounds: CGRect(x: 0, y: 0, width: 10, height: 10), polygon: [], vertical: true,
+                                  readingOrder: 0, sourceText: "ナルだ")
+        let request = try #require(PipelineTranslation.requests(for: [block], pageSize: CGSize(width: 100, height: 100),
+            sourceLanguage: "ja", targetLanguage: "ko", imageJPEG: Data([0xFF]), glossary: glossary).first)
+        #expect(request.collectsTerms && request.glossary == "ナル=나루")
+        let body = try TranslationHTTPCodec.requestBody(configuration: RemoteTranslationConfiguration(provider: .custom,
+            apiProtocol: .chatCompletions, baseURL: "https://llm.example/v1", model: "test", credentialAccount: "test", reasoningEffort: .none),
+            request: request)
+        #expect(String(decoding: body, as: UTF8.self).contains("glossary"))
+        let output = #"{"translations":[{"id":"\#(request.segments[0].id)","text":"나루다","type":"dialogue"}],"terms":[{"source":"ナル","target":"나루"},{"source":1}]}"#
+        let envelope: [String: Any] = ["choices": [["index": 0, "finish_reason": "stop", "message": ["content": output]]]]
+        let box = RemoteTranslationTermsBox()
+        let sources = Dictionary(uniqueKeysWithValues: request.segments.map { ($0.id, $0.text) })
+        _ = try TranslationHTTPCodec.responseTranslations(from: JSONSerialization.data(withJSONObject: envelope), protocol: .chatCompletions,
+            expectedSegmentIDs: request.segments.map(\.id), sfxSourceTexts: sources, backgroundSourceTexts: sources, terms: box)
+        #expect(box.terms == [term("ナル", "나루")])
     }
 
     @Test func tallPageBandsEndAtQuietRowsAndKeepAPageShape() {

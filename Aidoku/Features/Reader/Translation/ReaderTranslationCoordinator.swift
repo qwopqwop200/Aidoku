@@ -12,6 +12,7 @@ extension ReaderViewController {
     var translationVisiblePages: [ReaderTranslationPage] { reader?.translationPages() ?? [] }
     var translationPreviewPages: [ReaderTranslationPage] { reader?.translationPreviewPages() ?? [] }
     var translationChapterKey: String { chapter.key }
+    var translationGlossaryKey: String? { isTemporaryImageSession ? nil : TranslationGlossaryStore.key(manga.identifier) }
     func translationWidePageLayout(for page: Page?) -> ReaderTranslationWidePageLayout {
         (reader as? ReaderPagedViewController)?.translationWidePageLayout(for: page) ?? .whole
     }
@@ -323,7 +324,10 @@ final class ReaderTranslationCoordinator {
     /// Settings for reader pages: the saved preferences plus this reader's direction.
     private func pageSettings() -> ReaderTranslationSettings {
         var settings = ReaderTranslationSettings()
-        if let owner { settings.readingDirection = owner.translationReadingDirection }
+        if let owner {
+            settings.readingDirection = owner.translationReadingDirection
+            settings.glossaryKey = owner.translationGlossaryKey
+        }
         return settings
     }
 

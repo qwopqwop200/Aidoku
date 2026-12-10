@@ -16,7 +16,7 @@ enum PipelineTranslation {
     }
 
     static func requests(for blocks: [PipelineBlock], pageSize: CGSize, sourceLanguage: String, targetLanguage: String,
-                         imageJPEG: Data?) -> [RemoteTranslationRequest] {
+                         imageJPEG: Data?, glossary: PipelineGlossary? = nil) -> [RemoteTranslationRequest] {
         let segments = translatable(blocks).map { block in
             RemoteTranslationSegment(id: segmentID(block), text: block.sourceText,
                 bounds: normalizedBounds(block.bounds, pageSize: pageSize))
@@ -31,6 +31,11 @@ enum PipelineTranslation {
             request.filtersBackground = true
             // The page-lettering contract (page roles, one call, no retries/fallbacks) needs the image.
             if imageJPEG != nil { request.translatesPageLettering = true }
+            if let glossary, imageJPEG != nil {
+                request.collectsTerms = true
+                let names = glossary.page(request.segments.map(\.text))
+                request.glossary = names.isEmpty ? nil : names.map { $0.source + "=" + $0.target }.joined(separator: "\n")
+            }
             return request
         }
     }
@@ -46,15 +51,21 @@ enum PipelineTranslation {
     /// Live translation; a missing reply leaves `translation` nil (source pixels are kept).
     static func translate(_ blocks: [PipelineBlock], pageSize: CGSize, client: any RemoteTranslating,
                           configuration: RemoteTranslationConfiguration, fallback: RemoteTranslationConfiguration? = nil,
-                          sourceLanguage: String = "ja", targetLanguage: String = "ko", imageJPEG: Data? = nil) async throws -> [PipelineBlock] {
-        var texts: [String: RemoteTranslatedSegment] = [:]
-        try await withThrowingTaskGroup(of: [RemoteTranslatedSegment].self) { group in
+                          sourceLanguage: String = "ja", targetLanguage: String = "ko", imageJPEG: Data? = nil,
+                          glossary: PipelineGlossary? = nil,
+                          terms: (@Sendable ([RemoteTranslationTerm]) -> Void)? = nil) async throws -> [PipelineBlock] {
+        var texts: [String: RemoteTranslatedSegment] = [:], names: [RemoteTranslationTerm] = []
+        try await withThrowingTaskGroup(of: RemoteTranslationBatchResult.self) { group in
             for request in requests(for: blocks, pageSize: pageSize, sourceLanguage: sourceLanguage,
-                                    targetLanguage: targetLanguage, imageJPEG: imageJPEG) {
+                                    targetLanguage: targetLanguage, imageJPEG: imageJPEG, glossary: glossary) {
                 group.addTask { try await reply(request, client: client, configuration: configuration, fallback: fallback) }
             }
-            for try await result in group { for segment in result { texts[segment.id] = segment } }
+            for try await result in group {
+                for segment in result.translations { texts[segment.id] = segment }
+                names += result.terms
+            }
         }
+        if glossary != nil { terms?(names) }
         return apply(blocks, targetLanguage: targetLanguage) { block in texts[segmentID(block)] }
     }
 
@@ -63,18 +74,18 @@ enum PipelineTranslation {
     /// failure), else another seed, since the same seed can repeat the fault.
     static func reply(_ request: RemoteTranslationRequest, client: any RemoteTranslating,
                       configuration: RemoteTranslationConfiguration,
-                      fallback: RemoteTranslationConfiguration? = nil) async throws -> [RemoteTranslatedSegment] {
+                      fallback: RemoteTranslationConfiguration? = nil) async throws -> RemoteTranslationBatchResult {
         do {
-            return try await client.translate(request, configuration: configuration).translations
+            return try await client.translate(request, configuration: configuration)
         } catch let error where fallback != nil && (RemoteTranslationError.isUnusableReply(error) || RemoteTranslationError.isServerOrNetworkFailure(error)) {
             try Task.checkCancellation()
             ReaderTranslationDiagnostics.record("api_fallback", count: request.segments.count)
-            return try await client.translate(request, configuration: fallback!).translations
+            return try await client.translate(request, configuration: fallback!)
         } catch where RemoteTranslationError.isUnusableReply(error) && request.samplingSeed == 0 {
             try Task.checkCancellation()
             var retry = request
             retry.samplingSeed = 1
-            return try await client.translate(retry, configuration: configuration).translations
+            return try await client.translate(retry, configuration: configuration)
         }
     }
 

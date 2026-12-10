@@ -64,6 +64,8 @@ struct ReaderTranslationSettings: Equatable, Sendable {
 
     /// Transient chapter direction from the reader; the pipeline orders blocks and panels by it.
     var readingDirection: PipelineReadingDirection = .rightToLeft
+    /// The reader's series (source and manga key) for its name glossary; never saved or part of a cache key.
+    var glossaryKey: String?
     var overlay = IPhoneOverlaySettings(
         visible: true, mode: .translateOnly, colorMode: .white, opacity: 0.84,
         textPlacement: .replace, subtitlePosition: .bottom, subtitleMaxLines: 2, subtitleContextSentences: 0

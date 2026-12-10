@@ -152,6 +152,10 @@ struct RemoteTranslationRequest: Codable, Hashable, Sendable {
     /// Provider sampling seed; a truncated page answer retries once with another seed. Not part of
     /// the request identity (equality, coding, cache keys).
     var samplingSeed = 0
+    /// Page path only, not part of the request identity: the reply also lists the page's names ("terms"),
+    /// and `glossary` holds the series' settled names found in this page's source.
+    var collectsTerms = false
+    var glossary: String? = nil
 
     var imageJPEG: Data? = nil {
         didSet { imageDigestMemo = imageJPEG == nil ? nil : TranslationImageDigestMemo() }
@@ -403,6 +407,18 @@ struct RemoteTranslationBatchResult: Hashable, Sendable {
     let translations: [RemoteTranslatedSegment]
     let source: TranslationResultSource
     let providerRequestID: String?
+    var terms: [RemoteTranslationTerm] = []
+}
+
+/// A name on a page and the target form its translation used.
+struct RemoteTranslationTerm: Codable, Hashable, Sendable {
+    let source: String
+    let target: String
+}
+
+/// Carries a reply's terms out of the segment parser.
+final class RemoteTranslationTermsBox: @unchecked Sendable {
+    var terms: [RemoteTranslationTerm] = []
 }
 
 /// Caller (OCR tracker) IDs replaced by batch-local ordinals so identical ordered
