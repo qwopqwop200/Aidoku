@@ -886,6 +886,10 @@
 "TRANSLATION_KEY_SAVED" = "Saved";
 "TRANSLATION_KEY_DELETE" = "Delete API Key";
 "TRANSLATION_MODEL" = "Model ID";
+"TRANSLATION_FALLBACK" = "Fallback Model";
+"TRANSLATION_FALLBACK_NONE" = "Off";
+"TRANSLATION_FALLBACK_SAME" = "Same server and key";
+"TRANSLATION_FALLBACK_HELP" = "When a reply is unusable or the request fails, this model is asked once more. Leave the server empty to use the one above.";
 "TRANSLATION_TARGET" = "Translate To";
 "TRANSLATION_CLEAR_CACHE" = "Clear Translation Cache";
 "TRANSLATION_CACHE_CLEARED" = "Translation cache cleared.";

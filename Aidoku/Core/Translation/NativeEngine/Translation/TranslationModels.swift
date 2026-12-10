@@ -21,6 +21,16 @@ extension RemoteTranslationError {
         if case RemoteTranslationError.invalidResponse = error { return true }
         return false
     }
+
+    /// A server-side failure, rate limit or dropped connection; another attempt can succeed.
+    static func isServerOrNetworkFailure(_ error: Error) -> Bool {
+        switch error as? RemoteTranslationError {
+        case .httpStatus(let status, _)?: [408, 409, 425, 429].contains(status) || (500...599).contains(status)
+        case .transport(let code)?: [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
+                                     .dnsLookupFailed, .secureConnectionFailed].contains(code)
+        default: (error as? URLError).map { [.timedOut, .networkConnectionLost].contains($0.code) } ?? false
+        }
+    }
 }
 
 enum RemoteTranslationError: Error, Equatable, LocalizedError, Sendable {

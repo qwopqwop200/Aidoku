@@ -3,6 +3,7 @@ import SwiftUI
 struct ReaderTranslationSettingsView: View {
     @State private var settings = ReaderTranslationSettings()
     @State private var apiKey = ""
+    @State private var fallbackAPIKey = ""
     @State private var hasKey = false
     @State private var message: String?
     @State private var cachedBytes: Int64 = 0
@@ -22,6 +23,7 @@ struct ReaderTranslationSettingsView: View {
         List {
             translateSection
             providerSection
+            fallbackSection
             requestSection
             cacheSection
         }
@@ -31,6 +33,7 @@ struct ReaderTranslationSettingsView: View {
         .task { cachedBytes = (try? await ReaderTranslationDiskCache.shared.statistics().bytes) ?? 0 }
         .onDisappear {
             saveKey()
+            if !fallbackAPIKey.isEmpty { autosave(fallbackAPIKey: fallbackAPIKey) }
             publishPendingChange()
             connectionTest.reset()
         }
@@ -206,6 +209,37 @@ struct ReaderTranslationSettingsView: View {
         }
     }
 
+    // Asked once when the primary reply is unusable or the request fails.
+    private var fallbackSection: some View {
+        Section {
+            textRow("TRANSLATION_MODEL", text: optional(persistedSettings.custom.fallbackModel),
+                    placeholder: NSLocalizedString("TRANSLATION_FALLBACK_NONE"), id: "translation.fallbackModel")
+            textRow("TRANSLATION_BASE_URL", text: optional(persistedSettings.custom.fallbackBaseURL),
+                    placeholder: NSLocalizedString("TRANSLATION_FALLBACK_SAME"), id: "translation.fallbackBaseURL", url: true)
+            if settings.fallbackCredentialAccount != settings.selectedCredentialAccount {
+                HStack {
+                    Text(NSLocalizedString("TRANSLATION_KEY")).lineLimit(1)
+                    Spacer()
+                    SecureField("", text: $fallbackAPIKey)
+                        .multilineTextAlignment(.trailing)
+                        .textContentType(.password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onSubmit { autosave(fallbackAPIKey: fallbackAPIKey); fallbackAPIKey = "" }
+                        .accessibilityIdentifier("translation.fallbackAPIKey")
+                }
+            }
+        } header: {
+            Text(NSLocalizedString("TRANSLATION_FALLBACK"))
+        } footer: {
+            Text(NSLocalizedString("TRANSLATION_FALLBACK_HELP"))
+        }
+    }
+
+    private func optional(_ value: Binding<String?>) -> Binding<String> {
+        Binding(get: { value.wrappedValue ?? "" }, set: { value.wrappedValue = $0.isEmpty ? nil : $0 })
+    }
+
     @ViewBuilder
     private var connectionTestRows: some View {
         Button(action: testConnection) {
@@ -271,9 +305,9 @@ struct ReaderTranslationSettingsView: View {
         autosave(apiKey: apiKey)
     }
 
-    private func autosave(apiKey: String = "") {
+    private func autosave(apiKey: String = "", fallbackAPIKey: String = "") {
         do {
-            try settings.autosave(apiKey: apiKey)
+            try settings.autosave(apiKey: apiKey, fallbackAPIKey: fallbackAPIKey)
             settings.credentialGeneration = ReaderTranslationSettings().credentialGeneration
             if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { hasKey = true }
             // Settings are saved already; only debounce the reader/API update.

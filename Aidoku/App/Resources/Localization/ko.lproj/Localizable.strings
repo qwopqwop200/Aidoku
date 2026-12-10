@@ -542,6 +542,10 @@
 "TRANSLATION_KEY_SAVED" = "저장됨";
 "TRANSLATION_KEY_DELETE" = "API 키 삭제";
 "TRANSLATION_MODEL" = "모델 ID";
+"TRANSLATION_FALLBACK" = "실패 시 대체 모델";
+"TRANSLATION_FALLBACK_NONE" = "사용 안 함";
+"TRANSLATION_FALLBACK_SAME" = "기본 주소와 키 사용";
+"TRANSLATION_FALLBACK_HELP" = "번역 응답이 깨지거나 요청이 실패하면 이 모델로 한 번 더 요청합니다. 주소를 비우면 위 주소와 키를 씁니다.";
 "TRANSLATION_TARGET" = "번역 결과 언어";
 "TRANSLATION_CLEAR_CACHE" = "번역 캐시 지우기";
 "TRANSLATION_CACHE_CLEARED" = "번역 캐시를 지웠습니다.";

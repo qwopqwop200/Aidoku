@@ -8,6 +8,10 @@ struct ReaderCustomTranslationSettings: Equatable, Codable, Sendable {
     var model = ""
     var apiProtocol: RemoteTranslationProtocol = .responses
     var reasoningEffort: OpenAIReasoningEffort = .none
+    /// Model asked once when the primary reply is unusable or the request fails; nil/empty = none.
+    var fallbackModel: String?
+    /// Server of the fallback model; nil/empty = the primary server and key.
+    var fallbackBaseURL: String?
 }
 
 struct ReaderTranslationSettings: Equatable, Sendable {
@@ -158,6 +162,29 @@ struct ReaderTranslationSettings: Equatable, Sendable {
         )
     }
 
+    /// Server of the fallback model: its own when set, else the primary one.
+    var fallbackBaseURL: String {
+        let own = (custom.fallbackBaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return own.isEmpty ? custom.baseURL : own
+    }
+    var fallbackCredentialAccount: String {
+        RemoteTranslationProvider(baseURL: fallbackBaseURL) == .openAI ? Self.credentialAccount : Self.customCredentialAccount(fallbackBaseURL)
+    }
+
+    /// The primary request with the fallback model (and its server when set); nil without one. The model's
+    /// own reasoning default is used: some models refuse a disabled reasoning setting.
+    var fallbackConfiguration: RemoteTranslationConfiguration? {
+        let fallback = (custom.fallbackModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fallback.isEmpty else { return nil }
+        let primary = configuration
+        let provider = RemoteTranslationProvider(baseURL: fallbackBaseURL)
+        return RemoteTranslationConfiguration(
+            provider: provider, apiProtocol: primary.apiProtocol,
+            baseURL: provider == .openAI ? "https://api.openai.com" : fallbackBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            model: fallback, credentialAccount: fallbackCredentialAccount, credentialGeneration: credentialGeneration,
+            instructions: primary.instructions, reasoningEffort: .modelDefault, timeout: 300)
+    }
+
     static func setAutomaticTranslation(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: keyPrefix + "automatic")
         NotificationCenter.default.post(name: changed, object: nil)
@@ -191,23 +218,25 @@ struct ReaderTranslationSettings: Equatable, Sendable {
     func save(
         defaults: UserDefaults = .standard,
         apiKey: String = "",
+        fallbackAPIKey: String = "",
         credentialStore: any TranslationCredentialManaging = KeychainTranslationCredentialStore()
     ) throws {
         try validate()
-        try persist(defaults: defaults, apiKey: apiKey, credentialStore: credentialStore, notify: true)
+        try persist(defaults: defaults, apiKey: apiKey, fallbackAPIKey: fallbackAPIKey, credentialStore: credentialStore, notify: true)
     }
 
     /// Preserve form edits while incomplete; requests still validate before sending.
     func autosave(
         defaults: UserDefaults = .standard,
         apiKey: String = "",
+        fallbackAPIKey: String = "",
         credentialStore: any TranslationCredentialManaging = KeychainTranslationCredentialStore()
     ) throws {
-        try persist(defaults: defaults, apiKey: apiKey, credentialStore: credentialStore, notify: false)
+        try persist(defaults: defaults, apiKey: apiKey, fallbackAPIKey: fallbackAPIKey, credentialStore: credentialStore, notify: false)
     }
 
     private func persist(
-        defaults: UserDefaults, apiKey: String,
+        defaults: UserDefaults, apiKey: String, fallbackAPIKey: String = "",
         credentialStore: any TranslationCredentialManaging, notify: Bool
     ) throws {
         var replacement = overlay
@@ -219,6 +248,11 @@ struct ReaderTranslationSettings: Equatable, Sendable {
         var generation = max(credentialGeneration, Self.savedGeneration(defaults))
         if !key.isEmpty, (try? credentialStore.secret(for: selectedCredentialAccount)) != key {
             try credentialStore.save(key, for: selectedCredentialAccount)
+            generation = max(generation, Self.savedGeneration(defaults)) &+ 1
+        }
+        let fallbackKey = fallbackAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fallbackKey.isEmpty, (try? credentialStore.secret(for: fallbackCredentialAccount)) != fallbackKey {
+            try credentialStore.save(fallbackKey, for: fallbackCredentialAccount)
             generation = max(generation, Self.savedGeneration(defaults)) &+ 1
         }
         defaults.set(overlayData, forKey: Self.keyPrefix + "overlay")

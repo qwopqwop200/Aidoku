@@ -622,7 +622,7 @@ struct PipelineStageTests {
     }
 
     @Test func displayTextDropsProviderLineMarkup() {
-        #expect(PipelineLayout.displayText("안 돼...っ<br>더 이상은") == "안 돼... 더 이상은")
+        #expect(PipelineLayout.displayText("안 돼...っ<br>더 이상은") == "안 돼… 더 이상은")
         #expect(PipelineLayout.displayText("저 유두…!|탱글탱글해서") == "저 유두…! 탱글탱글해서")
         #expect(PipelineLayout.displayText("알고 있다니까!\u{200B}\u{200B} 그보다") == "알고 있다니까! 그보다")
         #expect(PipelineLayout.displayText("두근  두근\n  둘째 줄") == "두근 두근\n둘째 줄")
@@ -1102,6 +1102,10 @@ struct PipelineStageTests {
         marks.sourceText = "……!"
         #expect(PipelineTranslation.apply([marks]) { _ in RemoteTranslatedSegment(id: "x", text: "……!") }[0].translation == "……!")
         #expect(PipelineLayout.displayText("아ー 좋아") == "아~ 좋아")
+        // Korean lettering: half-width marks, one ellipsis glyph per pause, no final period.
+        #expect(PipelineLayout.displayText("뭐？ 그래...") == "뭐? 그래…")
+        #expect(PipelineLayout.displayText("그건…….\n알았어。") == "그건……\n알았어.")
+        #expect(PipelineLayout.displayText("1.5배야〜") == "1.5배야~")
     }
 
     @Test func legacyReplyRepairsApply() {
@@ -1207,6 +1211,15 @@ struct PipelineStageTests {
             _ = try await PipelineTranslation.reply(request, client: http, configuration: configuration)
         }
         #expect(await http.seeds == [0])
+        // A fallback model takes the first unusable reply or server failure instead of a reseed.
+        let bigger = RemoteTranslationConfiguration(provider: .custom, apiProtocol: .responses,
+            baseURL: "https://llm.example/v1", model: "bigger", credentialAccount: "test", reasoningEffort: .modelDefault)
+        for error in [RemoteTranslationError.invalidResponse("x"), .httpStatus(503, requestID: nil)] {
+            let failing = TruncatedOnceClient(failures: 1, error: error)
+            _ = try await PipelineTranslation.reply(request, client: failing, configuration: configuration, fallback: bigger)
+            #expect(await failing.models == ["test", "bigger"])
+            #expect(await failing.seeds == [0, 0])
+        }
     }
 
     @Test func replayMatchesTextFirstThenContainedRegions() {
@@ -1304,12 +1317,14 @@ private actor TruncatedOnceClient: RemoteTranslating {
     private let failures: Int
     private let error: RemoteTranslationError
     private(set) var seeds: [Int] = []
+    private(set) var models: [String] = []
     init(failures: Int, error: RemoteTranslationError = .invalidResponse("the Responses API response is incomplete")) {
         self.failures = failures
         self.error = error
     }
     func translate(_ request: RemoteTranslationRequest, configuration: RemoteTranslationConfiguration) async throws -> RemoteTranslationBatchResult {
         seeds.append(request.samplingSeed)
+        models.append(configuration.model)
         if seeds.count <= failures { throw error }
         return .init(translations: request.segments.map { .init(id: $0.id, text: "번역") }, source: .network, providerRequestID: nil)
     }

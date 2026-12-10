@@ -43,13 +43,13 @@ enum PipelineTranslation {
 
     /// Live translation; a missing reply leaves `translation` nil (source pixels are kept).
     static func translate(_ blocks: [PipelineBlock], pageSize: CGSize, client: any RemoteTranslating,
-                          configuration: RemoteTranslationConfiguration, sourceLanguage: String = "ja",
-                          targetLanguage: String = "ko", imageJPEG: Data? = nil) async throws -> [PipelineBlock] {
+                          configuration: RemoteTranslationConfiguration, fallback: RemoteTranslationConfiguration? = nil,
+                          sourceLanguage: String = "ja", targetLanguage: String = "ko", imageJPEG: Data? = nil) async throws -> [PipelineBlock] {
         var texts: [String: RemoteTranslatedSegment] = [:]
         try await withThrowingTaskGroup(of: [RemoteTranslatedSegment].self) { group in
             for request in requests(for: blocks, pageSize: pageSize, sourceLanguage: sourceLanguage,
                                     targetLanguage: targetLanguage, imageJPEG: imageJPEG) {
-                group.addTask { try await reply(request, client: client, configuration: configuration) }
+                group.addTask { try await reply(request, client: client, configuration: configuration, fallback: fallback) }
             }
             for try await result in group { for segment in result { texts[segment.id] = segment } }
         }
@@ -57,11 +57,17 @@ enum PipelineTranslation {
     }
 
     /// A page answer that is cut off at the output cap (a sampling loop) or otherwise unusable (broken
-    /// JSON, wrong schema) gets one more call with another seed; the same seed can repeat the fault.
+    /// JSON, wrong schema) gets one more call: the fallback model when set (also after a server or network
+    /// failure), else another seed, since the same seed can repeat the fault.
     static func reply(_ request: RemoteTranslationRequest, client: any RemoteTranslating,
-                      configuration: RemoteTranslationConfiguration) async throws -> [RemoteTranslatedSegment] {
+                      configuration: RemoteTranslationConfiguration,
+                      fallback: RemoteTranslationConfiguration? = nil) async throws -> [RemoteTranslatedSegment] {
         do {
             return try await client.translate(request, configuration: configuration).translations
+        } catch let error where fallback != nil && (RemoteTranslationError.isUnusableReply(error) || RemoteTranslationError.isServerOrNetworkFailure(error)) {
+            try Task.checkCancellation()
+            ReaderTranslationDiagnostics.record("api_fallback", count: request.segments.count)
+            return try await client.translate(request, configuration: fallback!).translations
         } catch where RemoteTranslationError.isUnusableReply(error) && request.samplingSeed == 0 {
             try Task.checkCancellation()
             var retry = request
@@ -82,8 +88,13 @@ enum PipelineTranslation {
             guard !PipelineTranslationLengthCap.copiesSource(text, block.sourceText), segment.isSFX == true
                     || text.unicodeScalars.contains(where: PipelineReplyText.isHangul)
                     || !PipelineReplyText.isUntranslatedJapaneseReply(
-                        source: block.sourceText, translation: text, target: targetLanguage) else { return output }
+                        source: block.sourceText, translation: text, target: targetLanguage) else {
+                // Content-free quality counters: a rejected reply and a capped one.
+                ReaderTranslationDiagnostics.record("reply_kept_source", count: text.count)
+                return output
+            }
             output.translation = PipelineTranslationLengthCap.capped(text, sourceText: block.sourceText)
+            if output.translation != text { ReaderTranslationDiagnostics.record("reply_capped", count: text.count) }
             if segment.isSFX == true || segment.textRole == .sfx { output.role = .sfx }
             if segment.textRole == .narration || segment.textRole == .storyText { output.role = .narration }
             // A provider "error" (misread art, noise) keeps its source pixels like background text.

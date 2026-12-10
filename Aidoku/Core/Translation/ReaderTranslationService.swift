@@ -156,7 +156,7 @@ actor ReaderTranslationService {
                 return try await limiter.withPermit(priority: priority) {
                     try await PipelineTranslation.translate(
                         blocks, pageSize: pageSize, client: client, configuration: configuration,
-                        sourceLanguage: settings.sourceLanguage, targetLanguage: settings.targetLanguage,
+                        fallback: settings.fallbackConfiguration, sourceLanguage: settings.sourceLanguage, targetLanguage: settings.targetLanguage,
                         imageJPEG: imageJPEG)
                 }
             } catch {
@@ -180,17 +180,8 @@ actor ReaderTranslationService {
 
     /// Provider failures worth an automatic retry (a malformed response only on the first attempt).
     static func isTransient(_ error: Error, attempt: Int) -> Bool {
-        switch error as? RemoteTranslationError {
-        case .httpStatus(let status, _)?:
-            return [408, 409, 425, 429].contains(status) || (500...599).contains(status)
-        case .transport(let code)?:
-            return [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
-                    .dnsLookupFailed, .secureConnectionFailed].contains(code)
-        case .invalidResponse?:
-            return attempt == 0
-        default:
-            return (error as? URLError).map { [.timedOut, .networkConnectionLost].contains($0.code) } ?? false
-        }
+        if case .invalidResponse? = error as? RemoteTranslationError { return attempt == 0 }
+        return RemoteTranslationError.isServerOrNetworkFailure(error)
     }
 }
 

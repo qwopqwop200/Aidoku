@@ -2747,6 +2747,7 @@ enum PipelineLayout {
             if !kana.isEmpty, kana.allSatisfy({ $0 == "っ" || $0 == "ッ" }) {
                 result = result.replacingOccurrences(of: "[っッ]", with: "", options: .regularExpression)
             }
+            result = koreanTypography(result)
         }
         // The collapse needs two adjacent spaces or tabs.
         var blank = false, run = false
@@ -2757,6 +2758,35 @@ enum PipelineLayout {
         }
         if blank { result = result.replacingOccurrences(of: "[ \\t]{2,}", with: " ", options: .regularExpression) }
         return result.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
+    }
+
+    /// Korean manga lettering conventions: half-width ! ? ~ , for the full-width forms, one ellipsis
+    /// glyph for dot runs ("……" for a long pause).
+    static func koreanTypography(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: { "！？～〜、，。．….・".unicodeScalars.contains($0) }) else { return text }
+        var result = String(String.UnicodeScalarView(text.unicodeScalars.map { scalar -> Unicode.Scalar in
+            switch scalar {
+            case "！": "!"
+            case "？": "?"
+            case "～", "〜": "~"
+            case "、", "，": ","
+            case "。", "．": "."
+            default: scalar
+            }
+        }))
+        if result.contains(where: { $0 == "." || $0 == "…" || $0 == "・" }) {
+            let runs = try! NSRegularExpression(pattern: "[.…・]{2,}|…")
+            let source = result as NSString
+            var output = "", end = 0
+            for match in runs.matches(in: result, range: NSRange(location: 0, length: source.length)) {
+                let run = source.substring(with: match.range)
+                output += source.substring(with: NSRange(location: end, length: match.range.location - end))
+                output += run.reduce(0) { $0 + ($1 == "…" ? 3 : 1) } > 3 ? "……" : "…"
+                end = match.range.location + match.range.length
+            }
+            result = output + source.substring(from: end)
+        }
+        return result
     }
 
     // MARK: - Per block
