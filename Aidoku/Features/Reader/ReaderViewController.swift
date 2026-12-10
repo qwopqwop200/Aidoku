@@ -704,7 +704,8 @@ extension ReaderViewController {
             rootView: ReaderSettingsView(
                 mangaId: manga.identifier,
                 reader: currentReader,
-                chapterLanguage: chapter.language ?? source?.languages.first
+                chapterLanguage: chapter.language ?? source?.languages.first,
+                glossaryKey: translationGlossaryKey
             )
         )
         if currentReader == .text {

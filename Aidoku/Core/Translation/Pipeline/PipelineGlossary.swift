@@ -13,6 +13,8 @@ struct PipelineGlossary: Codable, Sendable, Equatable {
         var lastPage = 0
         var pinned: String? = nil
         var hidden: Bool? = nil
+        /// The source as first written, kept only when it differs from the key ("Kaolla Su" for "KaollaSu").
+        var display: String? = nil
     }
 
     /// By normalized source.
@@ -41,6 +43,15 @@ struct PipelineGlossary: Codable, Sendable, Equatable {
     }
 
     private static func unspaced(_ text: String) -> String { text.filter { !$0.isWhitespace } }
+
+    /// The written form when it reads differently from the key, else nil (most names: nothing to store).
+    private static func display(_ written: String, key: String) -> String? {
+        let written = written.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return written.isEmpty || written == key ? nil : written
+    }
+
+    /// How a name reads: as first written, not as its matching key.
+    func display(_ source: String) -> String { entries[source]?.display ?? source }
 
     func settled(_ entry: Entry) -> (target: String, votes: Int)? {
         settled(entry, source: nil)
@@ -79,6 +90,7 @@ struct PipelineGlossary: Codable, Sendable, Equatable {
                   counted.insert([source, target]).inserted else { continue }
             entries[source, default: Entry()].votes[target, default: 0] += 1
             entries[source]?.lastPage = pages
+            if entries[source]?.display == nil { entries[source]?.display = Self.display(term.source, key: source) }
         }
         // Over the cap, names no two pages agreed on (mostly one-page noise) go first, then the longest unseen.
         if entries.count > Self.maximumEntries {
@@ -90,10 +102,12 @@ struct PipelineGlossary: Codable, Sendable, Equatable {
 
     /// The user's form for a name (nil returns it to the vote); a pinned name the glossary had not seen is added.
     mutating func pin(_ source: String, _ target: String?) {
+        let written = source
         let source = Self.normalized(source)
         let target = target?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard source.count >= 1 else { return }
         entries[source, default: Entry()].pinned = target?.isEmpty == false ? target : nil
+        if entries[source]?.display == nil { entries[source]?.display = Self.display(written, key: source) }
         entries[source]?.hidden = nil
         if entries[source]?.pinned == nil, entries[source]?.votes.isEmpty == true { entries[source] = nil }
     }
@@ -103,6 +117,8 @@ struct PipelineGlossary: Codable, Sendable, Equatable {
         guard entries[source] != nil else { return }
         entries[source]?.hidden = hidden ? true : nil
         if hidden { entries[source]?.pinned = nil }
+        // A name only the user had added has nothing left to show once hidden.
+        if entries[source]?.votes.isEmpty == true, entries[source]?.pinned == nil { entries[source] = nil }
     }
 
     /// Settled names found in a page's sources, most voted first. A name inside a longer one sent with it is

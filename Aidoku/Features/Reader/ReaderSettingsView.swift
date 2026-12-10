@@ -11,6 +11,8 @@ struct ReaderSettingsView: View {
     let mangaId: MangaIdentifier
     let reader: ReaderViewController.Reader
     let chapterLanguage: String?
+    /// Nil where translations keep no glossary (a temporary image session).
+    let glossaryKey: String?
 
     @State private var sourceLanguageCodes: [String] = []
     @State private var sourceLanguageTitles: [String] = []
@@ -37,8 +39,9 @@ struct ReaderSettingsView: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    init(mangaId: MangaIdentifier, reader: ReaderViewController.Reader, chapterLanguage: String?) {
+    init(mangaId: MangaIdentifier, reader: ReaderViewController.Reader, chapterLanguage: String?, glossaryKey: String?) {
         self.mangaId = mangaId
+        self.glossaryKey = glossaryKey
         self.reader = reader
         self.chapterLanguage = chapterLanguage
 
@@ -67,8 +70,10 @@ struct ReaderSettingsView: View {
                         NavigationLink(destination: ReaderTranslationSettingsView()) {
                             Label(NSLocalizedString("TRANSLATION_TITLE"), systemImage: "character.bubble")
                         }
-                        NavigationLink(destination: TranslationGlossaryView(key: TranslationGlossaryStore.key(mangaId))) {
-                            Label(NSLocalizedString("TRANSLATION_GLOSSARY"), systemImage: "character.book.closed")
+                        if let glossaryKey {
+                            NavigationLink(destination: TranslationGlossaryView(key: glossaryKey)) {
+                                Label(NSLocalizedString("TRANSLATION_GLOSSARY"), systemImage: "character.book.closed")
+                            }
                         }
                     }
                 }

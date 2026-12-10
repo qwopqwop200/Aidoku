@@ -1262,6 +1262,13 @@ struct PipelineStageTests {
         #expect(edited.page(["ナルとケイ"]) == [term("ナル", "나루")])
         edited.hide("ナル", true)
         #expect(edited.page(["ナル"]).isEmpty && edited.entries["ナル"] != nil)
+        edited.pin("ミツネ", "미츠네"); edited.hide("ミツネ", true)
+        #expect(edited.entries["ミツネ"] == nil)
+        // A name keeps its written spacing for display; the key stays unspaced, and plain names store nothing extra.
+        edited.pin(" Kaolla\n Su ", "카오라")
+        #expect(edited.display("KaollaSu") == "Kaolla Su" && edited.entries["KaollaSu"]?.pinned == "카오라")
+        #expect(edited.entries["ナル"] != nil && edited.entries["ナル"]?.display == nil && edited.display("景太郎") == "景太郎")
+        #expect(glossary.display("ケイタロウ") == "ケイ タロウ")
         // A tie settles nothing.
         glossary.record([term("ケイタロウ", "게이타로"), term("ケイタロウ", "게이타로")])
         glossary.record([term("ケイタロウ", "게이타로")])

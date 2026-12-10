@@ -19,6 +19,7 @@ struct TranslationGlossaryView: View {
     private struct Row: Identifiable {
         var id: String { source }
         let source: String
+        let display: String
         let target: String?
         let votes: [(String, Int)]
         let pinned: Bool
@@ -27,12 +28,12 @@ struct TranslationGlossaryView: View {
 
     private var rows: [Row] {
         glossary.entries.map { source, entry in
-            Row(source: source, target: glossary.settled(entry, source: source)?.target ?? entry.pinned,
+            Row(source: source, display: glossary.display(source), target: glossary.settled(entry, source: source)?.target ?? entry.pinned,
                 votes: entry.votes.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map { ($0.key, $0.value) },
                 pinned: entry.pinned != nil, hidden: entry.hidden == true)
         }
         .filter { row in
-            query.isEmpty || row.source.localizedCaseInsensitiveContains(query)
+            query.isEmpty || row.display.localizedCaseInsensitiveContains(query)
                 || row.votes.contains { $0.0.localizedCaseInsensitiveContains(query) }
                 || (row.target?.localizedCaseInsensitiveContains(query) ?? false)
         }
@@ -85,11 +86,11 @@ struct TranslationGlossaryView: View {
 
     private func row(_ row: Row) -> some View {
         Button {
-            editing = Edit(source: row.source, target: row.target ?? row.votes.first?.0 ?? "", isNew: false)
+            editing = Edit(source: row.display, target: row.target ?? row.votes.first?.0 ?? "", isNew: false)
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text(row.source).foregroundStyle(.primary)
+                    Text(row.display).foregroundStyle(.primary)
                     Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
                     Text(row.target ?? row.votes.first?.0 ?? "").foregroundStyle(row.target == nil ? .secondary : .primary)
                     if row.pinned {
@@ -116,7 +117,7 @@ struct TranslationGlossaryView: View {
 
     private func editor(_ edit: Edit) -> some View {
         GlossaryEditor(edit: edit.isNew ? nil : (edit.source, edit.target),
-                       pinned: glossary.entries[edit.source]?.pinned != nil) { source, target in
+                       pinned: glossary.entries[PipelineGlossary.normalized(edit.source)]?.pinned != nil) { source, target in
             change { $0.pin(source, target) }
         } unpin: {
             change { $0.pin(edit.source, nil) }
@@ -156,9 +157,14 @@ private struct GlossaryEditor: View {
         PlatformNavigationStack {
             Form {
                 Section {
-                    TextField(NSLocalizedString("TRANSLATION_GLOSSARY_SOURCE"), text: $source)
-                        .disabled(edit != nil)
-                    TextField(NSLocalizedString("TRANSLATION_GLOSSARY_TARGET"), text: $target)
+                    // Names are not dictionary words: autocorrect would rewrite them.
+                    Group {
+                        TextField(NSLocalizedString("TRANSLATION_GLOSSARY_SOURCE"), text: $source)
+                            .disabled(edit != nil)
+                        TextField(NSLocalizedString("TRANSLATION_GLOSSARY_TARGET"), text: $target)
+                    }
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
                 } footer: {
                     Text(NSLocalizedString("TRANSLATION_GLOSSARY_EDIT_FOOTER"))
                 }
