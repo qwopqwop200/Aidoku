@@ -1,6 +1,5 @@
 import SwiftUI
 
-@available(iOS 17.0, *)
 struct HTTPSBypassSettingsView: View {
     @AppStorage(SourceNetwork.enabledKey) private var enabled = false
     @State private var address = "https://www.cloudflare.com"

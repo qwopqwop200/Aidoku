@@ -86,7 +86,6 @@ struct SettingStepper: UIViewRepresentable {
         control.isEnabled = isEnabled
     }
 
-    @available(iOS 16.0, *)
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: Container, context: Context) -> CGSize? {
         uiView.intrinsicContentSize
     }

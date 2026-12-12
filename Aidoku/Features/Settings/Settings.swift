@@ -861,12 +861,10 @@ extension Settings {
         )
     ]
 
-    private static let advancedSettings: [Setting] = {
-        guard #available(iOS 17.0, *) else { return [] }
-        return [.init(title: NSLocalizedString("NETWORK_SETTINGS"), value: .group(.init(items: [
+    private static let advancedSettings: [Setting] = [
+        .init(title: NSLocalizedString("NETWORK_SETTINGS"), value: .group(.init(items: [
             .init(key: "Network.httpsBypassPage", title: NSLocalizedString("HTTPS_BYPASS"), value: .page(.init(items: [], inlineTitle: true)))
-        ])))]
-    }() + [
+        ]))),
         .init(
             title: NSLocalizedString("LOGGING"),
             value: .group(.init(items: [
