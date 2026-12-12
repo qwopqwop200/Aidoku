@@ -9,6 +9,7 @@ struct ReaderTranslationSettingsView: View {
     @State private var cachedBytes: Int64 = 0
     @State private var clearingCache = false
     @StateObject private var connectionTest = ReaderTranslationConnectionTest()
+    @StateObject private var fallbackConnectionTest = ReaderTranslationConnectionTest()
     @FocusState private var keyFocused: Bool
     @State private var pendingChange: Task<Void, Never>?
     @State private var autoCheck: Task<Void, Never>?
@@ -24,7 +25,6 @@ struct ReaderTranslationSettingsView: View {
             translateSection
             providerSection
             fallbackSection
-            requestSection
             cacheSection
         }
         .navigationTitle(NSLocalizedString("TRANSLATION_TITLE"))
@@ -36,9 +36,11 @@ struct ReaderTranslationSettingsView: View {
             if !fallbackAPIKey.isEmpty { autosave(fallbackAPIKey: fallbackAPIKey) }
             publishPendingChange()
             connectionTest.reset()
+            fallbackConnectionTest.reset()
         }
         // Re-check the connection once provider editing pauses.
         .onChange(of: settings.configuration) { _ in scheduleConnectionCheck() }
+        .onChange(of: settings.fallbackConfiguration) { _ in fallbackConnectionTest.reset() }
         .onChange(of: settings.sourceLanguage) { _ in connectionTest.reset() }
         .onChange(of: settings.targetLanguage) { _ in connectionTest.reset() }
         .onChange(of: apiKey) { _ in connectionTest.reset() }
@@ -159,25 +161,146 @@ struct ReaderTranslationSettingsView: View {
         }
     }
 
-    private var requestSection: some View {
-        Section {
-            Picker(NSLocalizedString("TRANSLATION_REASONING"), selection: persistedSettings.reasoningEffort) {
-                ForEach(OpenAIReasoningEffort.allCases, id: \.self) { effort in
-                    Text(reasoningTitle(effort)).tag(effort)
+    /// Sampling and request options of the primary model, or of the fallback (concurrency is shared).
+    private func optionsPage(fallback: Bool) -> some View {
+        let options = options(fallback ? persistedSettings.custom.fallbackOptions : persistedSettings.custom.options)
+        let id = fallback ? "translation.fallback" : "translation"
+        return List {
+            Section {
+                if fallback {
+                    Picker(NSLocalizedString("TRANSLATION_REASONING"), selection: persistedSettings.custom.fallbackReasoningEffort) {
+                        ForEach(OpenAIReasoningEffort.allCases, id: \.self) { effort in
+                            Text(reasoningTitle(effort)).tag(effort == .modelDefault ? nil : Optional(effort))
+                        }
+                    }
+                } else {
+                    Picker(NSLocalizedString("TRANSLATION_REASONING"), selection: persistedSettings.reasoningEffort) {
+                        ForEach(OpenAIReasoningEffort.allCases, id: \.self) { effort in
+                            Text(reasoningTitle(effort)).tag(effort)
+                        }
+                    }
+                    .accessibilityIdentifier("translation.reasoning")
+                }
+                samplingRows(options, id: id)
+            } header: {
+                Text(NSLocalizedString("TRANSLATION_SAMPLING"))
+            }
+            Section {
+                if fallback {
+                    Picker(NSLocalizedString("TRANSLATION_API_FORMAT"), selection: persistedSettings.custom.fallbackAPIProtocol) {
+                        Text(NSLocalizedString("TRANSLATION_SAME_AS_PRIMARY")).tag(RemoteTranslationProtocol?.none)
+                        Text("Responses").tag(Optional(RemoteTranslationProtocol.responses))
+                        Text("Chat Completions").tag(Optional(RemoteTranslationProtocol.chatCompletions))
+                    }
+                    .accessibilityIdentifier("translation.fallback.apiProtocol")
+                } else {
+                    Picker(NSLocalizedString("TRANSLATION_CONCURRENCY"), selection: concurrency) {
+                        ForEach(concurrencyChoices, id: \.self) { Text(String($0)).tag($0) }
+                    }
+                    Picker(NSLocalizedString("TRANSLATION_API_FORMAT"), selection: persistedSettings.custom.apiProtocol) {
+                        Text("Responses").tag(RemoteTranslationProtocol.responses)
+                        Text("Chat Completions").tag(RemoteTranslationProtocol.chatCompletions)
+                    }
+                    .accessibilityIdentifier("translation.apiProtocol")
+                }
+                extraRows(options, id: id)
+            } header: {
+                Text(NSLocalizedString("TRANSLATION_REQUEST_OPTIONS"))
+            } footer: {
+                Text(NSLocalizedString("TRANSLATION_EXTRA_HELP"))
+            }
+        }
+        .navigationTitle(NSLocalizedString(fallback ? "TRANSLATION_FALLBACK" : "TRANSLATION_PROVIDER"))
+        .navigationBarTitleDisplayMode(.inline)
+        // Number pads have no return key; a typed number is kept when editing ends.
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button(NSLocalizedString("DONE")) {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 }
             }
-            .accessibilityIdentifier("translation.reasoning")
-            Picker(NSLocalizedString("TRANSLATION_CONCURRENCY"), selection: concurrency) {
-                ForEach(concurrencyChoices, id: \.self) { Text(String($0)).tag($0) }
-            }
-            Picker(NSLocalizedString("TRANSLATION_API_FORMAT"), selection: persistedSettings.custom.apiProtocol) {
-                Text("Responses").tag(RemoteTranslationProtocol.responses)
-                Text("Chat Completions").tag(RemoteTranslationProtocol.chatCompletions)
-            }
-            .accessibilityIdentifier("translation.apiProtocol")
-        } header: {
-            Text(NSLocalizedString("TRANSLATION_REQUEST_OPTIONS"))
         }
+    }
+
+    @ViewBuilder
+    private func samplingRows(_ options: Binding<ReaderTranslationRequestOptions>, id: String) -> some View {
+        numberRow("TRANSLATION_TEMPERATURE", value: options.temperature, placeholder: "1", id: id + ".temperature")
+        numberRow("TRANSLATION_TOP_P", value: options.topP, placeholder: "0.95", id: id + ".topP")
+        integerRow("TRANSLATION_MAX_TOKENS", value: options.maxOutputTokens, placeholder: NSLocalizedString("TRANSLATION_AUTO"), id: id + ".maxTokens")
+        integerRow("TRANSLATION_TOP_K", value: options.topK, placeholder: NSLocalizedString("TRANSLATION_NOT_SENT"), id: id + ".topK")
+        numberRow("TRANSLATION_MIN_P", value: options.minP, placeholder: NSLocalizedString("TRANSLATION_NOT_SENT"), id: id + ".minP")
+        numberRow("TRANSLATION_FREQUENCY_PENALTY", value: options.frequencyPenalty, placeholder: NSLocalizedString("TRANSLATION_NOT_SENT"),
+                  id: id + ".frequencyPenalty", signed: true)
+        numberRow("TRANSLATION_PRESENCE_PENALTY", value: options.presencePenalty, placeholder: NSLocalizedString("TRANSLATION_NOT_SENT"),
+                  id: id + ".presencePenalty", signed: true)
+        numberRow("TRANSLATION_REPETITION_PENALTY", value: options.repetitionPenalty, placeholder: NSLocalizedString("TRANSLATION_NOT_SENT"),
+                  id: id + ".repetitionPenalty")
+    }
+
+    private func numberRow(_ key: String, value: Binding<Double?>, placeholder: String, id: String, signed: Bool = false) -> some View {
+        HStack {
+            Text(NSLocalizedString(key)).lineLimit(1)
+            Spacer()
+            TextField(placeholder, value: value, format: .number.grouping(.never))
+                .foregroundStyle(Color.secondaryLabel)
+                .multilineTextAlignment(.trailing)
+                // The decimal pad has no minus key.
+                .keyboardType(signed ? .numbersAndPunctuation : .decimalPad)
+                .accessibilityIdentifier(id)
+        }
+    }
+
+    private func integerRow(_ key: String, value: Binding<Int?>, placeholder: String, id: String) -> some View {
+        HStack {
+            Text(NSLocalizedString(key)).lineLimit(1)
+            Spacer()
+            TextField(placeholder, value: value, format: .number.grouping(.never))
+                .foregroundStyle(Color.secondaryLabel)
+                .multilineTextAlignment(.trailing)
+                .keyboardType(.numberPad)
+                .accessibilityIdentifier(id)
+        }
+    }
+
+    @ViewBuilder
+    private func extraRows(_ options: Binding<ReaderTranslationRequestOptions>, id: String) -> some View {
+        let headers = optional(options.extraHeaders), body = optional(options.extraBody)
+        numberRow("TRANSLATION_TIMEOUT", value: options.timeout, placeholder: NSLocalizedString("TRANSLATION_AUTO"), id: id + ".timeout")
+        VStack(alignment: .leading, spacing: 4) {
+            Text(NSLocalizedString("TRANSLATION_EXTRA_HEADERS"))
+            TextField(NSLocalizedString("TRANSLATION_EXTRA_HEADERS_PLACEHOLDER"), text: headers, axis: .vertical)
+                .font(.callout.monospaced())
+                .foregroundStyle(Color.secondaryLabel)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier(id + ".extraHeaders")
+            if !Self.parses({ _ = try TranslationHTTPCodec.extraHeaders(headers.wrappedValue) }) {
+                Text(NSLocalizedString("TRANSLATION_EXTRA_HEADERS_INVALID")).font(.footnote).foregroundStyle(.red)
+            }
+        }
+        VStack(alignment: .leading, spacing: 4) {
+            Text(NSLocalizedString("TRANSLATION_EXTRA_BODY"))
+            TextField("{\"top_k\": 20}", text: body, axis: .vertical)
+                .font(.callout.monospaced())
+                .foregroundStyle(Color.secondaryLabel)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.asciiCapable)
+                .accessibilityIdentifier(id + ".extraBody")
+            if !Self.parses({ _ = try TranslationHTTPCodec.extraBody(body.wrappedValue) }) {
+                Text(NSLocalizedString("TRANSLATION_EXTRA_BODY_INVALID")).font(.footnote).foregroundStyle(.red)
+            }
+        }
+    }
+
+    private static func parses(_ check: () throws -> Void) -> Bool { (try? check()) != nil }
+
+    /// Options with defaults while unset; all-default options are stored as nil.
+    private func options(_ value: Binding<ReaderTranslationRequestOptions?>) -> Binding<ReaderTranslationRequestOptions> {
+        Binding(get: { value.wrappedValue ?? ReaderTranslationRequestOptions() },
+                set: { value.wrappedValue = $0 == ReaderTranslationRequestOptions() ? nil : $0 })
     }
 
     private var providerSection: some View {
@@ -203,7 +326,10 @@ struct ReaderTranslationSettingsView: View {
                     Button(NSLocalizedString("TRANSLATION_KEY_DELETE"), role: .destructive, action: deleteKey)
                 }
             }
-            connectionTestRows
+            NavigationLink(destination: optionsPage(fallback: false)) {
+                Text(NSLocalizedString("TRANSLATION_OPTIONS_PAGE"))
+            }
+            connectionTestRows(connectionTest, fallback: false)
         } header: {
             Text(NSLocalizedString("TRANSLATION_PROVIDER"))
         }
@@ -212,10 +338,10 @@ struct ReaderTranslationSettingsView: View {
     // Asked once when the primary reply is unusable or the request fails.
     private var fallbackSection: some View {
         Section {
-            textRow("TRANSLATION_MODEL", text: optional(persistedSettings.custom.fallbackModel),
-                    placeholder: NSLocalizedString("TRANSLATION_FALLBACK_NONE"), id: "translation.fallbackModel")
             textRow("TRANSLATION_BASE_URL", text: optional(persistedSettings.custom.fallbackBaseURL),
                     placeholder: NSLocalizedString("TRANSLATION_FALLBACK_SAME"), id: "translation.fallbackBaseURL", url: true)
+            textRow("TRANSLATION_MODEL", text: optional(persistedSettings.custom.fallbackModel),
+                    placeholder: NSLocalizedString("TRANSLATION_FALLBACK_NONE"), id: "translation.fallbackModel")
             if settings.fallbackCredentialAccount != settings.selectedCredentialAccount {
                 HStack {
                     Text(NSLocalizedString("TRANSLATION_KEY")).lineLimit(1)
@@ -229,6 +355,12 @@ struct ReaderTranslationSettingsView: View {
                         .accessibilityIdentifier("translation.fallbackAPIKey")
                 }
             }
+            NavigationLink(destination: optionsPage(fallback: true)) {
+                Text(NSLocalizedString("TRANSLATION_OPTIONS_PAGE"))
+            }
+            if settings.fallbackConfiguration != nil {
+                connectionTestRows(fallbackConnectionTest, fallback: true)
+            }
         } header: {
             Text(NSLocalizedString("TRANSLATION_FALLBACK"))
         } footer: {
@@ -241,8 +373,9 @@ struct ReaderTranslationSettingsView: View {
     }
 
     @ViewBuilder
-    private var connectionTestRows: some View {
-        Button(action: testConnection) {
+    private func connectionTestRows(_ connectionTest: ReaderTranslationConnectionTest, fallback: Bool) -> some View {
+        let id = fallback ? "translation.fallback.test" : "translation.test"
+        Button(action: { fallback ? testFallbackConnection() : testConnection() }) {
             HStack {
                 Text(NSLocalizedString(connectionTest.state == .running ? "TRANSLATION_TEST_RUNNING" : "TRANSLATION_TEST"))
                 Spacer()
@@ -255,16 +388,16 @@ struct ReaderTranslationSettingsView: View {
             }
         }
         .disabled(connectionTest.state == .running)
-        .accessibilityIdentifier("translation.test")
+        .accessibilityIdentifier(id)
         switch connectionTest.state {
         case .success(let translated):
             Text(translated).font(.footnote).textSelection(.enabled)
                 .accessibilityLabel(NSLocalizedString("TRANSLATION_TEST_SUCCESS") + ", " + translated)
-                .accessibilityIdentifier("translation.test.success")
+                .accessibilityIdentifier(id + ".success")
         case .failure(let error):
             Text(error).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                 .accessibilityLabel(NSLocalizedString("TRANSLATION_TEST_FAILURE") + ", " + error)
-                .accessibilityIdentifier("translation.test.failure")
+                .accessibilityIdentifier(id + ".failure")
         case .idle, .running:
             EmptyView()
         }
@@ -285,6 +418,12 @@ struct ReaderTranslationSettingsView: View {
         let testedSettings = settings
         publishPendingChange()
         connectionTest.start(settings: testedSettings, apiKey: "")
+    }
+
+    private func testFallbackConnection() {
+        if !fallbackAPIKey.isEmpty { autosave(fallbackAPIKey: fallbackAPIKey); fallbackAPIKey = "" }
+        publishPendingChange()
+        fallbackConnectionTest.start(settings: settings, apiKey: "", fallback: true)
     }
 
     // Persist in the setter; switching the credential account clears the key field.

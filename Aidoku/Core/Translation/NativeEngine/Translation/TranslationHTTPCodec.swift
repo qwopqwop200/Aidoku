@@ -7,7 +7,9 @@ enum TranslationHTTPCodec {
     /// 621). Rare sampling loops ran to the 8192 cap (~55 s); this cap keeps >= 6x headroom over
     /// every measured page (doubled after a 7-block page was cut off) and still ends a loop well
     /// before 8192. Reasoning spends output tokens, so other efforts and non-page calls keep the full cap.
+    /// A set max tokens is used as is.
     static func outputTokenLimit(_ configuration: RemoteTranslationConfiguration, _ request: RemoteTranslationRequest) -> Int {
+        if let cap = configuration.maxOutputTokens { return cap }
         guard request.translatesPageLettering == true, configuration.reasoningEffort == .none else { return maxOutputTokens }
         let characters = request.segments.reduce(0) { $0 + $1.text.count }
         return min(maxOutputTokens, 2 * (512 + 48 * request.segments.count + 2 * characters))
@@ -193,8 +195,8 @@ enum TranslationHTTPCodec {
             var responsesRoot: [String: Any] = [
                 "model": configuration.model,
                 "store": false,
-                "temperature": samplingTemperature,
-                "top_p": samplingTopP,
+                "temperature": configuration.temperature ?? samplingTemperature,
+                "top_p": configuration.topP ?? samplingTopP,
                 "max_output_tokens": outputTokenLimit(configuration, request),
                 "seed": request.samplingSeed,
                 "instructions": instructions,
@@ -216,8 +218,8 @@ enum TranslationHTTPCodec {
                     ["role": "system", "content": instructions],
                     ["role": "user", "content": request.imageJPEG == nil ? translationData as Any : chatContent as Any],
                 ],
-                "temperature": samplingTemperature,
-                "top_p": samplingTopP,
+                "temperature": configuration.temperature ?? samplingTemperature,
+                "top_p": configuration.topP ?? samplingTopP,
                 "seed": request.samplingSeed,
             ]
             chatRoot[configuration.provider == .openAI ||
@@ -233,25 +235,68 @@ enum TranslationHTTPCodec {
             if configuration.reasoningEffort != .modelDefault { chatRoot["reasoning_effort"] = configuration.reasoningEffort.rawValue }
             root = chatRoot
         }
-        if isOpenRouter(configuration.baseURL), let routing = openRouterRouting(model: configuration.model) {
-            root["provider"] = routing
-        }
+        let optional: [(String, Any?)] = [
+            ("top_k", configuration.topK), ("min_p", configuration.minP), ("frequency_penalty", configuration.frequencyPenalty),
+            ("presence_penalty", configuration.presencePenalty), ("repetition_penalty", configuration.repetitionPenalty),
+        ]
+        for case let (key, value?) in optional { root[key] = value }
+        if let extra = try extraBody(configuration.extraBody) { merge(extra, into: &root) }
         guard JSONSerialization.isValidJSONObject(root) else {
             throw RemoteTranslationError.invalidRequest("translation payload cannot be represented as JSON")
         }
         return try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
-    /// Upstream hosts pinned per model. In an 830-page live run of gemma-4-26b, CoreWeave replies looped to
-    /// the token cap while PrimeIntellect never truncated, so that model goes to PrimeIntellect only.
-    static let openRouterPinnedProviders = ["google/gemma-4-26b-a4b-it": "primeintellect"]
+    /// The extra body as a JSON object; nil when blank. At most 16 KB.
+    static func extraBody(_ text: String) throws -> [String: Any]? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard trimmed.utf8.count <= 16 * 1024,
+              let object = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8)) as? [String: Any] else {
+            throw RemoteTranslationError.invalidConfiguration("extra body must be a JSON object")
+        }
+        return object
+    }
 
-    /// OpenRouter `provider` routing for a pinned model (no fallback away from the pinned host), else nil.
-    /// AIDOKU_OPENROUTER_PROVIDER (a provider slug) overrides the pin for comparison runs.
-    static func openRouterRouting(model: String,
-                                  override: String? = ProcessInfo.processInfo.environment["AIDOKU_OPENROUTER_PROVIDER"]) -> [String: Any]? {
-        let pinned = override.flatMap { $0.isEmpty ? nil : $0 } ?? openRouterPinnedProviders[model]
-        return pinned.map { ["order": [$0], "allow_fallbacks": false] }
+    /// "Name: value" lines (blank lines skipped); names are HTTP tokens, values have no line breaks.
+    static func extraHeaders(_ text: String) throws -> [(name: String, value: String)] {
+        let token = CharacterSet(charactersIn: "!#$%&'*+-.^_`|~").union(.alphanumerics)
+        return try text.split(whereSeparator: \.isNewline).compactMap { line in
+            let line = line.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { return nil }
+            guard let colon = line.firstIndex(of: ":") else {
+                throw RemoteTranslationError.invalidConfiguration("each extra header line must be Name: value")
+            }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces)
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, name.count <= 128, name.unicodeScalars.allSatisfy(token.contains), value.utf8.count <= 4096,
+                  value.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7f }) else {
+                throw RemoteTranslationError.invalidConfiguration("invalid extra header")
+            }
+            return (name, value)
+        }
+    }
+
+    /// Deep merge: objects merge key by key, null removes the key, anything else replaces it.
+    static func merge(_ patch: [String: Any], into root: inout [String: Any]) {
+        for (key, value) in patch {
+            if value is NSNull {
+                root.removeValue(forKey: key)
+            } else if let object = value as? [String: Any], var existing = root[key] as? [String: Any] {
+                merge(object, into: &existing)
+                root[key] = existing
+            } else {
+                root[key] = value
+            }
+        }
+    }
+
+    /// The OpenRouter routing older builds always added for one model (in an 830-page live run CoreWeave
+    /// replies looped to the token cap while PrimeIntellect never truncated). Settings now carry it as an
+    /// extra body, written once for users who had that model; nil for any other server or model.
+    static func legacyExtraBody(baseURL: String, model: String) -> String? {
+        guard isOpenRouter(baseURL), model.trimmingCharacters(in: .whitespaces) == "google/gemma-4-26b-a4b-it" else { return nil }
+        return #"{"provider":{"allow_fallbacks":false,"order":["primeintellect"]}}"#
     }
 
     /// A provider name safe to log: a short plain string such as "DeepInfra", else nil.

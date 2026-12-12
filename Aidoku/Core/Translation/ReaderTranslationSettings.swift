@@ -12,6 +12,45 @@ struct ReaderCustomTranslationSettings: Equatable, Codable, Sendable {
     var fallbackModel: String?
     /// Server of the fallback model; nil/empty = the primary server and key.
     var fallbackBaseURL: String?
+    /// Sampling and extra request options of the primary and the fallback model; nil = defaults.
+    var options: ReaderTranslationRequestOptions?
+    var fallbackOptions: ReaderTranslationRequestOptions?
+    /// Fallback reasoning effort; nil = the model's own default (some models refuse a disabled setting).
+    var fallbackReasoningEffort: OpenAIReasoningEffort?
+    /// Fallback API format; nil = the primary's.
+    var fallbackAPIProtocol: RemoteTranslationProtocol?
+}
+
+/// Request options any OpenAI-compatible server may take; nil/blank = the app default.
+struct ReaderTranslationRequestOptions: Equatable, Codable, Sendable {
+    var temperature: Double?
+    var topP: Double?
+    var maxOutputTokens: Int?
+    var topK: Int?
+    var minP: Double?
+    var frequencyPenalty: Double?
+    var presencePenalty: Double?
+    var repetitionPenalty: Double?
+    /// Seconds; nil = automatic (longer when reasoning).
+    var timeout: Double?
+    /// "Name: value" per line.
+    var extraHeaders: String?
+    /// A JSON object merged into the request body (null removes a key).
+    var extraBody: String?
+
+    func apply(to configuration: inout RemoteTranslationConfiguration) {
+        configuration.temperature = temperature
+        configuration.topP = topP
+        configuration.maxOutputTokens = maxOutputTokens
+        configuration.topK = topK
+        configuration.minP = minP
+        configuration.frequencyPenalty = frequencyPenalty
+        configuration.presencePenalty = presencePenalty
+        configuration.repetitionPenalty = repetitionPenalty
+        if let timeout { configuration.timeout = timeout }
+        configuration.extraHeaders = (extraHeaders ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        configuration.extraBody = (extraBody ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 struct ReaderTranslationSettings: Equatable, Sendable {
@@ -91,6 +130,7 @@ struct ReaderTranslationSettings: Equatable, Sendable {
         credentialStore: (any TranslationCredentialManaging)? = nil
     ) {
         Self.migrateProvider(defaults, credentialStore: credentialStore)
+        Self.migrateRouting(defaults)
         showsTranslation = defaults.object(forKey: Self.keyPrefix + "automatic") as? Bool ?? showsTranslation
         if let pages = defaults.object(forKey: Self.keyPrefix + "pages") as? Bool {
             translatePages = pages
@@ -144,12 +184,37 @@ struct ReaderTranslationSettings: Equatable, Sendable {
         legacyOpenAIKeys.forEach(defaults.removeObject(forKey:))
     }
 
+    /// One-time move of the routing older builds added for one model into the saved extra body, so it
+    /// shows (and can be edited) in settings like any other provider option.
+    private static func migrateRouting(_ defaults: UserDefaults) {
+        let key = keyPrefix + "routingMigrated"
+        guard !defaults.bool(forKey: key) else { return }
+        defer { defaults.set(true, forKey: key) }
+        guard let data = defaults.data(forKey: keyPrefix + "custom"),
+              var settings = try? JSONDecoder().decode(ReaderCustomTranslationSettings.self, from: data) else { return }
+        var changed = false
+        if settings.options?.extraBody == nil, let body = TranslationHTTPCodec.legacyExtraBody(baseURL: settings.baseURL, model: settings.model) {
+            settings.options = settings.options ?? ReaderTranslationRequestOptions()
+            settings.options?.extraBody = body
+            changed = true
+        }
+        let fallbackURL = (settings.fallbackBaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if settings.fallbackOptions?.extraBody == nil,
+           let body = TranslationHTTPCodec.legacyExtraBody(baseURL: fallbackURL.isEmpty ? settings.baseURL : fallbackURL,
+                                                           model: settings.fallbackModel ?? "") {
+            settings.fallbackOptions = settings.fallbackOptions ?? ReaderTranslationRequestOptions()
+            settings.fallbackOptions?.extraBody = body
+            changed = true
+        }
+        if changed, let encoded = try? JSONEncoder().encode(settings) { defaults.set(encoded, forKey: keyPrefix + "custom") }
+    }
+
     private static func savedGeneration(_ defaults: UserDefaults) -> UInt64 {
         UInt64(max(0, defaults.integer(forKey: keyPrefix + "credentialGeneration")))
     }
 
     var configuration: RemoteTranslationConfiguration {
-        RemoteTranslationConfiguration(
+        var configuration = RemoteTranslationConfiguration(
             provider: provider,
             apiProtocol: custom.apiProtocol,
             // OpenAI's endpoint is fixed; this canonical form keeps its cache keys.
@@ -162,6 +227,8 @@ struct ReaderTranslationSettings: Equatable, Sendable {
             // Model defaults may enable reasoning too; only explicit none uses the shorter wait.
             timeout: reasoningEffort == .none ? 120 : 300
         )
+        custom.options?.apply(to: &configuration)
+        return configuration
     }
 
     /// Server of the fallback model: its own when set, else the primary one.
@@ -173,18 +240,19 @@ struct ReaderTranslationSettings: Equatable, Sendable {
         RemoteTranslationProvider(baseURL: fallbackBaseURL) == .openAI ? Self.credentialAccount : Self.customCredentialAccount(fallbackBaseURL)
     }
 
-    /// The primary request with the fallback model (and its server when set); nil without one. The model's
-    /// own reasoning default is used: some models refuse a disabled reasoning setting.
+    /// The fallback model's request (its own server, reasoning and options when set); nil without one.
     var fallbackConfiguration: RemoteTranslationConfiguration? {
         let fallback = (custom.fallbackModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !fallback.isEmpty else { return nil }
         let primary = configuration
         let provider = RemoteTranslationProvider(baseURL: fallbackBaseURL)
-        return RemoteTranslationConfiguration(
-            provider: provider, apiProtocol: primary.apiProtocol,
+        var configuration = RemoteTranslationConfiguration(
+            provider: provider, apiProtocol: custom.fallbackAPIProtocol ?? primary.apiProtocol,
             baseURL: provider == .openAI ? "https://api.openai.com" : fallbackBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
             model: fallback, credentialAccount: fallbackCredentialAccount, credentialGeneration: credentialGeneration,
-            instructions: primary.instructions, reasoningEffort: .modelDefault, timeout: 300)
+            instructions: primary.instructions, reasoningEffort: custom.fallbackReasoningEffort ?? .modelDefault, timeout: 300)
+        custom.fallbackOptions?.apply(to: &configuration)
+        return configuration
     }
 
     static func setAutomaticTranslation(_ enabled: Bool, defaults: UserDefaults = .standard) {

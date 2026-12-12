@@ -261,6 +261,9 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
                                      cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.5)
             request.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
+            for header in try TranslationHTTPCodec.extraHeaders(configuration.extraHeaders) {
+                request.setValue(header.value, forHTTPHeaderField: header.name)
+            }
             // The probe also opens the connection that a reader-open warm-up would.
             let origin = ProviderConnectionWarmth.origin(of: endpoint)
             if let origin { _ = connectionWarmth.begin(origin, warmUp: false, now: ProcessInfo.processInfo.systemUptime) }
@@ -481,6 +484,9 @@ final class RemoteTranslationClient: RemoteTranslating, @unchecked Sendable {
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         urlRequest.setValue("Aidoku-iOS/1", forHTTPHeaderField: "User-Agent")
+        for header in try TranslationHTTPCodec.extraHeaders(configuration.extraHeaders) {
+            urlRequest.setValue(header.value, forHTTPHeaderField: header.name)
+        }
         urlRequest.httpBody = try TranslationHTTPCodec.requestBody(configuration: configuration, request: request, chatOptions: chatOptions)
         Self.recordPhase("encode", segmentCount: segmentCount, since: encodeStartedAt)
         // SSE framing repeats per-chunk metadata; the assembled content is still bounded by the parser.

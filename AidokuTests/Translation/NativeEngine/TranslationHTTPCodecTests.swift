@@ -56,23 +56,70 @@ struct TranslationHTTPCodecTests {
     }
 
     @Test(arguments: [RemoteTranslationProtocol.responses, .chatCompletions])
-    func openRouterPinsOnlyListedModelsToTheirHost(_ proto: RemoteTranslationProtocol) throws {
+    func requestOptionsOverrideSamplingAndMergeIntoTheBody(_ proto: RemoteTranslationProtocol) throws {
         let request = RemoteTranslationRequest(sourceLanguage: "ja", targetLanguage: "ko", sourceText: "SAMPLE")
-        func provider(_ baseURL: String, model: String = "google/gemma-4-26b-a4b-it") throws -> Any? {
-            let configuration = RemoteTranslationConfiguration(provider: .custom, apiProtocol: proto,
-                baseURL: baseURL, model: model, credentialAccount: "test")
-            let body = try TranslationHTTPCodec.requestBody(configuration: configuration, request: request)
-            return try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])["provider"]
+        func body(_ edit: (inout RemoteTranslationConfiguration) -> Void = { _ in }) throws -> [String: Any] {
+            var configuration = RemoteTranslationConfiguration(provider: .custom, apiProtocol: proto,
+                baseURL: "https://test.invalid/v1", model: "test", credentialAccount: "test")
+            edit(&configuration)
+            _ = try configuration.validatedEndpoint()
+            let data = try TranslationHTTPCodec.requestBody(configuration: configuration, request: request)
+            return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         }
-        let pinned = try #require(try provider("https://openrouter.ai/api/v1") as? [String: Any])
-        #expect(pinned["order"] as? [String] == ["primeintellect"])
-        #expect(pinned["allow_fallbacks"] as? Bool == false)
-        #expect(pinned["quantizations"] == nil)
-        #expect(try provider("https://openrouter.ai/api/v1", model: "other/model") == nil)
-        #expect(try provider("https://test.invalid/v1") == nil)
-        #expect(try provider("https://openrouter.ai.example/v1") == nil)
-        let overridden = try #require(TranslationHTTPCodec.openRouterRouting(model: "other/model", override: "venice"))
-        #expect(overridden["order"] as? [String] == ["venice"])
+        let tokens = proto == .responses ? "max_output_tokens" : "max_tokens"
+        let plain = try body()
+        #expect(plain["temperature"] as? Double == 1 && plain["top_p"] as? Double == 0.95)
+        #expect(plain["provider"] == nil && plain["top_k"] == nil)
+        let tuned = try body {
+            $0.temperature = 0.3; $0.topP = 0.8; $0.maxOutputTokens = 1234
+            $0.extraBody = #"{"provider":{"order":["a"],"quantizations":["bf16"]},"top_k":20,"seed":null}"#
+        }
+        #expect(tuned["temperature"] as? Double == 0.3 && tuned["top_p"] as? Double == 0.8)
+        #expect(tuned[tokens] as? Int == 1234)
+        #expect(tuned["top_k"] as? Int == 20 && tuned["seed"] == nil)
+        #expect((tuned["provider"] as? [String: Any])?["quantizations"] as? [String] == ["bf16"])
+        #expect(plain["min_p"] == nil && plain["frequency_penalty"] == nil && plain["repetition_penalty"] == nil)
+        let common = try body {
+            $0.topK = 40; $0.minP = 0.05; $0.frequencyPenalty = -0.5; $0.presencePenalty = 0.5; $0.repetitionPenalty = 1.1
+        }
+        #expect(common["top_k"] as? Int == 40 && common["min_p"] as? Double == 0.05)
+        #expect(common["frequency_penalty"] as? Double == -0.5 && common["presence_penalty"] as? Double == 0.5)
+        #expect(common["repetition_penalty"] as? Double == 1.1)
+        #expect(throws: RemoteTranslationError.self) { try body { $0.frequencyPenalty = 3 } }
+        #expect(throws: RemoteTranslationError.self) { try body { $0.extraBody = "[1]" } }
+        #expect(throws: RemoteTranslationError.self) { try body { $0.temperature = 3 } }
+        #expect(throws: RemoteTranslationError.self) { try body { $0.extraHeaders = "no colon" } }
+    }
+
+    @Test func extraHeadersParseNameValueLines() throws {
+        let headers = try TranslationHTTPCodec.extraHeaders("X-Title: Aidoku\n\n  HTTP-Referer:  https://a.example  \n")
+        #expect(headers.map(\.name) == ["X-Title", "HTTP-Referer"])
+        #expect(headers.map(\.value) == ["Aidoku", "https://a.example"])
+        #expect(throws: RemoteTranslationError.self) { try TranslationHTTPCodec.extraHeaders("Bad Name: x") }
+    }
+
+    @Test func legacyRoutingMovesIntoSettingsOnceAndKeepsCacheKeys() throws {
+        let defaults = try #require(UserDefaults(suiteName: "TranslationHTTPCodecTests-\(UUID())"))
+        var custom = ReaderCustomTranslationSettings()
+        custom.baseURL = "https://openrouter.ai/api/v1"
+        custom.model = "google/gemma-4-26b-a4b-it"
+        custom.fallbackModel = "other/model"
+        defaults.set(try JSONEncoder().encode(custom), forKey: ReaderTranslationSettings.keyPrefix + "custom")
+        defaults.set(RemoteTranslationProvider.custom.rawValue, forKey: ReaderTranslationSettings.keyPrefix + "provider")
+        let settings = ReaderTranslationSettings(defaults: defaults)
+        let configuration = settings.configuration
+        let routed = try JSONSerialization.jsonObject(with: Data(configuration.extraBody.utf8)) as? [String: Any]
+        #expect((routed?["provider"] as? [String: Any])?["order"] as? [String] == ["primeintellect"])
+        #expect(configuration.requestOptionsIdentity == nil)
+        #expect(settings.fallbackConfiguration?.extraBody == "")
+        // Cleared by the user: not written again.
+        var cleared = settings
+        cleared.custom.options = nil
+        try cleared.autosave(defaults: defaults)
+        #expect(ReaderTranslationSettings(defaults: defaults).configuration.extraBody == "")
+        var other = configuration
+        other.extraBody = #"{"top_k":20}"#
+        #expect(other.requestOptionsIdentity != nil)
     }
 
     @Test func providerNamesAreLoggedOnlyWhenShortAndPlain() {

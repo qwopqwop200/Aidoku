@@ -295,6 +295,36 @@ struct RemoteTranslationConfiguration: Hashable, Sendable {
     var maximumResponseBytes = 1024 * 1024
     /// Development-only; endpoint policy limits it to canonical loopback hosts.
     var allowsInsecureLocalhostForDevelopment = false
+    /// Sampling; nil = the app default (temperature 1, top_p 0.95, an automatic output cap).
+    var temperature: Double? = nil
+    var topP: Double? = nil
+    var maxOutputTokens: Int? = nil
+    /// Common OpenAI-compatible sampling fields, sent only when set (not every server takes each one).
+    var topK: Int? = nil
+    var minP: Double? = nil
+    var frequencyPenalty: Double? = nil
+    var presencePenalty: Double? = nil
+    var repetitionPenalty: Double? = nil
+    /// Provider options any OpenAI-compatible server may take (routing, quantization, top_k, ...):
+    /// "Name: value" header lines, and a JSON object merged into the body last (null removes a key).
+    var extraHeaders = ""
+    var extraBody = ""
+
+    /// Identity of the non-default request options, nil when all are default (so older cache keys stay valid).
+    /// Headers may hold secrets, so only a digest of them enters a key. The migrated routing of older builds
+    /// sends the body those builds sent, so it keeps their keys.
+    var requestOptionsIdentity: String? {
+        let body = extraBody == TranslationHTTPCodec.legacyExtraBody(baseURL: baseURL, model: model) ? "" : extraBody
+        let numbers: [(String, String?)] = [
+            ("t", temperature.map { String($0) }), ("p", topP.map { String($0) }), ("m", maxOutputTokens.map { String($0) }),
+            ("k", topK.map { String($0) }), ("mp", minP.map { String($0) }), ("fp", frequencyPenalty.map { String($0) }),
+            ("pp", presencePenalty.map { String($0) }), ("rp", repetitionPenalty.map { String($0) }),
+        ]
+        guard numbers.contains(where: { $0.1 != nil }) || !extraHeaders.isEmpty || !body.isEmpty else { return nil }
+        let headers = extraHeaders.isEmpty ? "" : SHA256.hash(data: Data(extraHeaders.utf8)).map { String(format: "%02x", $0) }.joined()
+        return (numbers.compactMap { name, value in value.map { name + "=" + $0 } } + ["h=" + headers, "b=" + body])
+            .joined(separator: "|")
+    }
 
     static func openAI(
         model: String, credentialAccount: String = "openai", credentialGeneration: UInt64 = 0,
@@ -329,6 +359,31 @@ struct RemoteTranslationConfiguration: Hashable, Sendable {
         guard (4 * 1024...4 * 1024 * 1024).contains(maximumResponseBytes) else {
             throw RemoteTranslationError.invalidConfiguration("response limit is outside the supported range")
         }
+        if let temperature, !(0...2).contains(temperature) {
+            throw RemoteTranslationError.invalidConfiguration("temperature must be between 0 and 2")
+        }
+        if let topP, !(topP > 0 && topP <= 1) {
+            throw RemoteTranslationError.invalidConfiguration("top-p must be above 0 and at most 1")
+        }
+        if let maxOutputTokens, !(1...1_000_000).contains(maxOutputTokens) {
+            throw RemoteTranslationError.invalidConfiguration("max tokens must be between 1 and 1000000")
+        }
+        if let topK, !(1...1_000_000).contains(topK) {
+            throw RemoteTranslationError.invalidConfiguration("top-k must be between 1 and 1000000")
+        }
+        if let minP, !(0...1).contains(minP) {
+            throw RemoteTranslationError.invalidConfiguration("min-p must be between 0 and 1")
+        }
+        for (name, penalty) in [("frequency", frequencyPenalty), ("presence", presencePenalty)] {
+            if let penalty, !(-2...2).contains(penalty) {
+                throw RemoteTranslationError.invalidConfiguration("\(name) penalty must be between -2 and 2")
+            }
+        }
+        if let repetitionPenalty, !(repetitionPenalty > 0 && repetitionPenalty <= 10) {
+            throw RemoteTranslationError.invalidConfiguration("repetition penalty must be above 0 and at most 10")
+        }
+        _ = try TranslationHTTPCodec.extraHeaders(extraHeaders)
+        _ = try TranslationHTTPCodec.extraBody(extraBody)
         guard provider == .custom || !allowsInsecureLocalhostForDevelopment else {
             throw RemoteTranslationError.invalidConfiguration("the OpenAI provider cannot enable insecure development transport")
         }
@@ -366,6 +421,8 @@ struct TranslationCacheKey: Codable, Hashable, Sendable {
     let samplingTemperature: Double?
     let samplingTopP: Double?
     let maxOutputTokens: Int
+    /// Extra headers (digest) and body; absent when unused, so older keys stay valid.
+    let requestOptions: String?
 
     init(configuration: RemoteTranslationConfiguration, endpoint: URL, request: RemoteTranslationRequest) {
         let canonicalRequest = request.canonicalizedForTranslationSemantics().request
@@ -392,9 +449,11 @@ struct TranslationCacheKey: Codable, Hashable, Sendable {
         segments = canonicalRequest.segments
         instructions = configuration.instructions
         reasoningEffort = configuration.reasoningEffort
-        samplingTemperature = TranslationHTTPCodec.samplingTemperature == 0 ? nil : TranslationHTTPCodec.samplingTemperature
-        samplingTopP = TranslationHTTPCodec.samplingTopP
-        maxOutputTokens = TranslationHTTPCodec.maxOutputTokens
+        let temperature = configuration.temperature ?? TranslationHTTPCodec.samplingTemperature
+        samplingTemperature = temperature == 0 ? nil : temperature
+        samplingTopP = configuration.topP ?? TranslationHTTPCodec.samplingTopP
+        maxOutputTokens = configuration.maxOutputTokens ?? TranslationHTTPCodec.maxOutputTokens
+        requestOptions = configuration.requestOptionsIdentity
     }
 }
 

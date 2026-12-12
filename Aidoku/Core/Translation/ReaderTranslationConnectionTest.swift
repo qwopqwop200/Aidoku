@@ -16,14 +16,15 @@ final class ReaderTranslationConnectionTest: ObservableObject {
 
     deinit { task?.cancel() }
 
-    func start(settings: ReaderTranslationSettings, apiKey: String) {
+    /// `fallback` tests the fallback model's request instead of the primary one.
+    func start(settings: ReaderTranslationSettings, apiKey: String, fallback: Bool = false) {
         guard state != .running else { return }
         generation = UUID()
         let issued = generation
         state = .running
         task = Task { [weak self] in
             let result: Result<String, Error>
-            do { result = .success(try await Self.translate(settings: settings, apiKey: apiKey)) } catch { result = .failure(error) }
+            do { result = .success(try await Self.translate(settings: settings, apiKey: apiKey, fallback: fallback)) } catch { result = .failure(error) }
             guard let self, generation == issued, !Task.isCancelled else { return }
             task = nil
             switch result {
@@ -40,13 +41,17 @@ final class ReaderTranslationConnectionTest: ObservableObject {
         state = .idle
     }
 
-    nonisolated static func translate(settings: ReaderTranslationSettings, apiKey: String) async throws -> String {
+    nonisolated static func translate(settings: ReaderTranslationSettings, apiKey: String, fallback: Bool = false) async throws -> String {
+        guard let configuration = fallback ? settings.fallbackConfiguration : settings.configuration else {
+            throw RemoteTranslationError.missingModel
+        }
         let credentials = TestCredentials(
-            account: settings.selectedCredentialAccount,
+            account: configuration.credentialAccount,
             draft: apiKey.trimmingCharacters(in: .whitespacesAndNewlines), saved: KeychainTranslationCredentialStore()
         )
         let client = RemoteTranslationClient(credentialStore: credentials, rechecksImageSupport: true)
-        try settings.validate()
+        // The fallback is checked on its own, whatever the primary's state.
+        if fallback { _ = try configuration.validatedEndpoint() } else { try settings.validate() }
         let sample = switch settings.sourceLanguage {
         case "ko": "연결 테스트"
         case "ja": "接続テスト"
@@ -70,7 +75,7 @@ final class ReaderTranslationConnectionTest: ObservableObject {
             context.fill(CGRect(origin: .zero, size: size))
         }
         request.imageJPEG = try ReaderTranslationImagePreparation.translationJPEG(image)
-        let response = try await client.translate(request, configuration: settings.configuration)
+        let response = try await client.translate(request, configuration: configuration)
         try Task.checkCancellation()
         guard response.translations.count == 1,
               response.translations[0].id == "connection-test",

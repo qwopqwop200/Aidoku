@@ -178,6 +178,7 @@ actor ReaderTranslationPipelineService {
         ]
         // Right-to-left adds nothing, so older (always right-to-left) rows stay valid.
         if settings.readingDirection != .rightToLeft { parts.append("direction:" + settings.readingDirection.rawValue) }
+        if let options = config.requestOptionsIdentity { parts.append("options:" + options) }
         let identity = ReaderTranslationCacheIdentity.encoded(parts)
         return "v2-" + version + "-" + identity
     }

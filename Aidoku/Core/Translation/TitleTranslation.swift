@@ -88,7 +88,8 @@ enum TitleTranslation {
             kind.rawValue, original, config.provider.rawValue, config.apiProtocol.rawValue,
             config.baseURL, config.model, config.credentialAccount, String(config.credentialGeneration),
             config.reasoningEffort.rawValue, config.instructions, settings.sourceLanguage, settings.targetLanguage
-        ] + (ReaderTranslationLanguageFilter.identity(settings: settings) ?? []))
+        ] + (ReaderTranslationLanguageFilter.identity(settings: settings) ?? [])
+          + (config.requestOptionsIdentity.map { ["options:" + $0] } ?? []))
     }
 
     /// Settings inputs of a displayed translation (nil when disabled); other changes keep the result.
