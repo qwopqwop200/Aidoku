@@ -30,9 +30,6 @@ struct IPhoneOverlaySettings: Codable, Equatable, Sendable {
     var visible: Bool
     var mode: IPhoneOverlayMode
     var colorMode: IPhoneOverlayColorMode
-    var preserveSourceTextColor = false
-    var preserveSourceBackgroundColor = false
-    var inpaintingEnabled = false
     var opacity: Double
     var textPlacement: IPhoneOverlayTextPlacement
     var subtitlePosition: IPhoneSubtitlePosition
@@ -42,9 +39,6 @@ struct IPhoneOverlaySettings: Codable, Equatable, Sendable {
     /// Legacy subtitle/side-panel fields stay decodable for migration; text is
     /// always rendered directly over its source box.
     mutating func enforceSourceReplacement() {
-        inpaintingEnabled = false
-        preserveSourceTextColor = false
-        preserveSourceBackgroundColor = false
         opacity = 1
         mode = .translateOnly
         textPlacement = .replace
