@@ -1329,6 +1329,14 @@ struct PipelineStageTests {
         nested.record([term("浦島ナル", "우라시마 나루")]); nested.record([term("浦島ナル", "우라시마 나루")])
         nested.record([term("浦島ナル", "우라시마 나르")]); nested.record([term("浦島ナル", "우라시마 나르")])
         #expect(nested.page(["浦島ナル"]) == [term("浦島ナル", "우라시마 나루")])
+        // A name the page printed a reading for (ruby) settles from that one page; so do its parts used alone.
+        let ruby = PipelineBlock(id: 0, lines: [], bounds: .zero, polygon: [], vertical: true, readingOrder: 0,
+                                 sourceText: "園咲甘莉です", readings: ["園咲甘莉=そのさきあまり", "膣=な"])
+        let marked = PipelineTranslation.read([term("園咲", "소노사키"), term("ナル", "나루")], [ruby])
+        #expect(marked.map(\.read) == [true, false])
+        var read = PipelineGlossary()
+        read.record(marked)
+        #expect(read.page(["園咲!", "ナル"]) == [term("園咲", "소노사키")])
 
         // The page request asks for terms and carries the matching names; the reply's terms come back.
         let block = PipelineBlock(id: 0, lines: [], bounds: CGRect(x: 0, y: 0, width: 10, height: 10), polygon: [], vertical: true,

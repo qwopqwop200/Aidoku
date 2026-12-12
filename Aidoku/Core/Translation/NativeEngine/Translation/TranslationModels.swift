@@ -475,6 +475,16 @@ struct RemoteTranslationBatchResult: Hashable, Sendable {
 struct RemoteTranslationTerm: Codable, Hashable, Sendable {
     let source: String
     let target: String
+    /// The page printed this name's reading (ruby), so its target is not a guess; never on the wire.
+    var read = false
+
+    init(source: String, target: String, read: Bool = false) {
+        self.source = source
+        self.target = target
+        self.read = read
+    }
+
+    private enum CodingKeys: String, CodingKey { case source, target }
 }
 
 /// Carries a reply's terms out of the segment parser.

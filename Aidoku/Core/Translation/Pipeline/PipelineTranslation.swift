@@ -66,8 +66,21 @@ enum PipelineTranslation {
                 names += result.terms
             }
         }
-        if glossary != nil { terms?(names) }
+        if glossary != nil { terms?(read(names, blocks)) }
         return apply(blocks, targetLanguage: targetLanguage) { block in texts[segmentID(block)] }
+    }
+
+    /// Marks the names whose reading the page printed: a term overlapping a ruby base (園咲 in 園咲甘莉=そのさきあまり).
+    static func read(_ names: [RemoteTranslationTerm], _ blocks: [PipelineBlock]) -> [RemoteTranslationTerm] {
+        let bases = blocks.flatMap { $0.readings ?? [] }
+            .compactMap { $0.split(separator: "=").first.map { PipelineGlossary.normalized(String($0)) } }
+            .filter { $0.count >= 2 }
+        guard !bases.isEmpty else { return names }
+        return names.map { term in
+            let source = PipelineGlossary.normalized(term.source)
+            let read = source.count >= 2 && bases.contains { $0.contains(source) || source.contains($0) }
+            return RemoteTranslationTerm(source: term.source, target: term.target, read: read)
+        }
     }
 
     /// A page answer that is cut off at the output cap (a sampling loop) or otherwise unusable (broken

@@ -76,7 +76,8 @@ struct PipelineGlossary: Codable, Sendable, Equatable {
         return winners.count == 1 ? (winners[0].0, top) : nil
     }
 
-    /// One page's reply terms: one vote per name and target per page; one-character names are skipped.
+    /// One page's reply terms: one vote per name and target per page, two when the page printed the name's
+    /// reading (ruby, mostly on a name's first page), so later pages without it follow; one-character names are skipped.
     mutating func record(_ terms: [RemoteTranslationTerm]) {
         pages += 1
         var counted = Set<[String]>()
@@ -88,7 +89,7 @@ struct PipelineGlossary: Codable, Sendable, Equatable {
             guard source.count >= 2, !target.isEmpty, Self.normalized(target) != source,
                   Self.isName(source), Self.isName(target),
                   counted.insert([source, target]).inserted else { continue }
-            entries[source, default: Entry()].votes[target, default: 0] += 1
+            entries[source, default: Entry()].votes[target, default: 0] += term.read ? 2 : 1
             entries[source]?.lastPage = pages
             if entries[source]?.display == nil { entries[source]?.display = Self.display(term.source, key: source) }
         }
