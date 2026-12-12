@@ -85,6 +85,8 @@ enum TranslationPipeline {
         var raster: PipelinePageRaster?
         var frame: NativeOCRRGBAFrame?
         var gray: PipelineGrayRaster?
+        /// S3 on the S2b lines (before the keep gate); nil when S3 did not run.
+        var recognized: Result<[PipelineLine], Error>?
         var stages: [String: Double] = [:]
         var failures: [String] = []
     }
@@ -166,7 +168,7 @@ enum TranslationPipeline {
             if savedFront.blocks == nil { front.gray = PipelineGrayRaster(image: page.image) }
             front.stages[Stage.decode] = milliseconds(since: start)
         } else {
-            front = await timings.record(Stage.parallel) { await runFront(page, models: models) }
+            front = await runFront(page, models: models, rank: hooks.recognitionRank)
         }
         timings.stages.merge(front.stages) { $0 + $1 }
         failures += front.failures
@@ -191,18 +193,9 @@ enum TranslationPipeline {
                     PipelineLineBoxes.refine(unrefined, fragments: fragments, layout: layout, gray: gray, pageSize: pageSize)
                 }
             } else if savedFront == nil {
-                let lines = await timings.record(Stage.assemble) { PipelineLineAssembly.assemble(front.lines, layout: layout) }
-
-                // S3
+                // S3 (run in runFront)
                 do {
-                    read = try await timings.record(Stage.recognize) {
-                        if let frame = front.frame {
-                            return try await PipelineRecognition.recognize(frame: frame, lines: lines, engine: models.recognition,
-                                                                           rank: hooks.recognitionRank)
-                        }
-                        return try await PipelineRecognition.recognize(page, lines: lines, engine: models.recognition,
-                                                                       rank: hooks.recognitionRank)
-                    }
+                    read = try front.recognized?.get() ?? []
                     read = PipelineLineKeep.filter(read, layout: layout, pageSize: pageSize)
                     let kept = read, fragments = front.lines, gray = front.gray
                     unrefined = kept
@@ -537,45 +530,96 @@ enum TranslationPipeline {
         return erased
     }
 
-    private static func runFront(_ page: PipelinePage, models: PipelineModels) async -> Front {
+    /// Decode -> S1 || S2 -> S2b -> S3. S3 starts on the S2 fragments while S1 still runs: a line S2b leaves
+    /// unjoined keeps its fragment's polygon, and a read depends only on the polygon and the frame, so after
+    /// S2b only the joined lines are left to read.
+    private static func runFront(_ page: PipelinePage, models: PipelineModels,
+                                 rank: @escaping @Sendable () -> Int) async -> Front {
         var front = Front()
-        let decodeStart = DispatchTime.now().uptimeNanoseconds
+        let started = DispatchTime.now().uptimeNanoseconds
         let pixels = decodePixels(page.image)
-        front.stages[Stage.decode] = milliseconds(since: decodeStart)
+        front.stages[Stage.decode] = milliseconds(since: started)
         // Started after the decode: a lazily decoded page then reuses ImageIO's decoded pixels instead of
         // parking a pool thread on the decode lock (same bytes either way).
         async let gray: PipelineGrayRaster? = PipelineGrayRaster(image: page.image)
         front.stages[Stage.conversions] = Double(pixels.conversions)
-        let frame = pixels.frame
         // One RGBA frame feeds both the detector and the recognizer (S3 reuses it).
-        async let detected: (Result<[PipelineLine], Error>, Double) = {
+        let frame = pixels.frame, raster = pixels.raster
+        async let laid: (layout: [PipelineLayoutRegion], failure: String?, ms: Double?) = {
+            guard let raster else { return ([], "decode: page raster unavailable", nil) }
             let start = DispatchTime.now().uptimeNanoseconds
-            do {
-                let lines = if let frame {
-                    try await PipelineDetection.detect(frame: frame, models: models)
-                } else {
-                    try await PipelineDetection.detect(page, models: models)
-                }
-                return (.success(lines), milliseconds(since: start))
-            } catch { return (.failure(error), milliseconds(since: start)) }
+            do { return (try await PipelineLayoutDetection.detect(raster, models: models), nil, milliseconds(since: start)) }
+            catch { return ([], "s1: \(error)", milliseconds(since: start)) }
         }()
-        front.raster = pixels.raster
-        if let decoded = pixels.raster {
-            let start = DispatchTime.now().uptimeNanoseconds
-            do { front.layout = try await PipelineLayoutDetection.detect(decoded, models: models) }
-            catch { front.failures.append("s1: \(error)") }
-            front.stages[Stage.layout] = milliseconds(since: start)
-        } else { front.failures.append("decode: page raster unavailable") }
-        let (lines, detectMilliseconds) = await detected
-        front.stages[Stage.detect] = detectMilliseconds
-        switch lines {
-        case .success(let value): front.lines = value
-        case .failure(let error): front.failures.append("s2: \(error)")
+        var detectFailure: String?
+        let detectStart = DispatchTime.now().uptimeNanoseconds
+        do {
+            front.lines = if let frame {
+                try await PipelineDetection.detect(frame: frame, models: models)
+            } else {
+                try await PipelineDetection.detect(page, models: models)
+            }
+        } catch { detectFailure = "s2: \(error)" }
+        front.stages[Stage.detect] = milliseconds(since: detectStart)
+        let fragments = front.lines
+        async let speculated: Result<[PipelineLine], Error>? = {
+            guard let frame, !fragments.isEmpty else { return nil }
+            do {
+                return .success(try await PipelineRecognition.recognize(frame: frame, lines: fragments,
+                                                                        engine: models.recognition, rank: rank))
+            } catch { return .failure(error) }
+        }()
+        let s1 = await laid
+        front.raster = raster
+        front.layout = s1.layout
+        if let ms = s1.ms { front.stages[Stage.layout] = ms }
+        if let failure = s1.failure { front.failures.append(failure) }
+        if let detectFailure { front.failures.append(detectFailure) }
+        front.stages[Stage.parallel] = milliseconds(since: started)
+
+        let assembleStart = DispatchTime.now().uptimeNanoseconds
+        let assembled = PipelineLineAssembly.assemble(fragments, layout: front.layout)
+        front.stages[Stage.assemble] = milliseconds(since: assembleStart)
+        let recognizeStart = DispatchTime.now().uptimeNanoseconds
+        let known = frame == nil || fragments.isEmpty ? [] : Set(fragments.map(\.polygon).map(polygonKey))
+        let rest = assembled.filter { !known.contains(polygonKey($0.polygon)) }
+        func read(_ lines: [PipelineLine]) async throws -> [PipelineLine] {
+            guard !lines.isEmpty else { return [] }
+            if let frame {
+                return try await PipelineRecognition.recognize(frame: frame, lines: lines, engine: models.recognition, rank: rank)
+            }
+            return try await PipelineRecognition.recognize(page, lines: lines, engine: models.recognition, rank: rank)
         }
+        async let restRead: Result<[PipelineLine], Error> = {
+            do { return .success(try await read(rest)) } catch { return .failure(error) }
+        }()
+        let speculation = await speculated
+        let restResult = await restRead
+        do {
+            var reads = try restResult.get()
+            switch speculation {
+            case .success(let lines)?: reads += lines
+            case .failure?: reads += try await read(assembled.filter { known.contains(polygonKey($0.polygon)) })
+            case nil: break
+            }
+            let byPolygon = Dictionary(reads.map { (polygonKey($0.polygon), ($0.text, $0.confidence)) },
+                                       uniquingKeysWith: { first, _ in first })
+            front.recognized = .success(assembled.compactMap { line in
+                guard let hit = byPolygon[polygonKey(line.polygon)] else { return nil }
+                var output = line
+                output.text = hit.0
+                output.confidence = hit.1
+                return output
+            })
+        } catch { front.recognized = .failure(error) }
+        front.stages[Stage.recognize] = milliseconds(since: recognizeStart)
         front.frame = frame
         front.gray = await gray
         return front
     }
+
+    /// A line's polygon as a dictionary key (S3 reads a line from its polygon alone).
+    private static func polygonKey(_ polygon: [CGPoint]) -> [CGFloat] { polygon.flatMap { [$0.x, $0.y] } }
 
     // MARK: - Shared page pixels
 
