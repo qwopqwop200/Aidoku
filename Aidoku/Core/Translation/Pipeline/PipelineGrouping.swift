@@ -107,6 +107,51 @@ enum PipelineGrouping {
         return ordered(blocks, layout: layout, pageSize: pageSize, raster: raster, direction: direction)
     }
 
+    /// S4 ruby pass (with the page frame): each rail is read again over its host's kanji run
+    /// (`PipelineParagraphGrouping.rubyCrops`); a kana read at least as long as the rail's replaces the block's
+    /// hint, its base taken from where the characters were emitted. Lines, text and geometry are unchanged.
+    static func rereadRuby(_ blocks: [PipelineBlock], lines: [PipelineLine], frame: NativeOCRRGBAFrame,
+                           engine: PipelineRecognitionEngine, rank: @escaping @Sendable () -> Int = { 0 }) async -> [PipelineBlock] {
+        guard blocks.contains(where: { !($0.readings ?? []).isEmpty }) else { return blocks }
+        let usable = lines.filter { line in
+            line.polygon.count >= 3 && line.polygon.allSatisfy { $0.x.isFinite && $0.y.isFinite }
+        }
+        let inputs = usable.map { line in
+            PipelineParagraphGrouping.Input(polygon: line.polygon, bounds: line.bounds, vertical: line.vertical,
+                confidence: Double(line.confidence), source: line.text)
+        }
+        var blocks = blocks
+        for (rail, host, crop) in PipelineParagraphGrouping.rubyCrops(inputs) {
+            guard let old = PipelineParagraphGrouping.rubyHint(inputs[rail], host: inputs[host]),
+                  let b = blocks.firstIndex(where: { $0.lines.contains { $0.polygon == usable[rail].polygon } }),
+                  let slot = blocks[b].readings?.firstIndex(of: old) else { continue }
+            let polygon = [CGPoint(x: crop.minX, y: crop.minY), CGPoint(x: crop.maxX, y: crop.minY),
+                           CGPoint(x: crop.maxX, y: crop.maxY), CGPoint(x: crop.minX, y: crop.maxY)]
+            guard let result = try? await PipelineRecognition.readCharacters(polygon, frame: frame, engine: engine, rank: rank)
+            else { continue }
+            // Marks and strokes the crop catches past the ruby's ends are dropped; any left inside reject the read.
+            var characters = result.characters.filter { !$0.text.allSatisfy(\.isWhitespace) }
+            func kana(_ s: String) -> Bool { s.unicodeScalars.allSatisfy(PipelineReplyText.isKana) }
+            while let first = characters.first, !kana(first.text) { characters.removeFirst() }
+            while let last = characters.last, !kana(last.text) { characters.removeLast() }
+            let text = characters.map(\.text).joined()
+            let short = min(crop.width, crop.height)
+            let pad = max(crop.width, crop.height) >= 1.5 * short ? short / PipelineTuning.current.recognitionLinePadDivisor : 0
+            let along = crop.height + 2 * pad
+            var hint: String?
+            if let first = characters.first, let last = characters.last, characters.allSatisfy({ kana($0.text) }),
+               result.read.confidence >= PipelineRecognition.minimumConfidence, text.count >= inputs[rail].source.count {
+                // CTC emits near a character's middle: half a kana (the rail's width) past each emitted end.
+                let start = crop.minY - pad + CGFloat(first.span.lowerBound) * along - crop.width / 2
+                let end = crop.minY - pad + CGFloat(last.span.upperBound) * along + crop.width / 2
+                hint = PipelineParagraphGrouping.rubyHint(inputs[rail], host: inputs[host], reading: text,
+                                                          span: max(crop.minY, start)...min(crop.maxY, max(start, end)))
+            }
+            if let hint { blocks[b].readings?[slot] = hint }
+        }
+        return blocks
+    }
+
     /// `blocks` in reading order, renumbered (`id` == `readingOrder` == rank).
     static func ordered(_ blocks: [PipelineBlock], layout: [PipelineLayoutRegion], pageSize: CGSize,
                         raster: PipelineGrayRaster?, direction: PipelineReadingDirection) -> [PipelineBlock] {

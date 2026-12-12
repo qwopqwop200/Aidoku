@@ -381,7 +381,7 @@ enum PipelineParagraphGrouping {
         let length = hypot(v.x, v.y)
         return length > 0 ? CGPoint(x: v.x/length, y: v.y/length) : nil
     }
-    private static func bounds(_ points: [CGPoint]) -> CGRect {
+    static func bounds(_ points: [CGPoint]) -> CGRect {
         let xs = points.map(\.x), ys = points.map(\.y)
         return CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()!-xs.min()!, height: ys.max()!-ys.min()!)
     }
@@ -453,24 +453,54 @@ enum PipelineParagraphGrouping {
     /// erased with that host and never translated, unless it continues another column end to end.
     private static func kanji(_ s: Unicode.Scalar) -> Bool { (0x3400...0x9FFF).contains(s.value) || (0xF900...0xFAFF).contains(s.value) }
 
-    /// "base=reading": the host column's characters (taken as evenly spaced along it) that the rail overlaps by at
-    /// least a quarter cell (or a quarter of a shorter rail), trimmed to kanji at both ends; nil when none is left.
-    private static func rubyHint(_ rail: Input, host: Input) -> String? {
+    /// "base=reading": the host column's characters (taken as evenly spaced along it) that the reading's along
+    /// extent (`span`, default the rail's) overlaps by at least a quarter cell (or a quarter of a shorter extent),
+    /// trimmed to kanji at both ends; nil when none is left.
+    static func rubyHint(_ rail: Input, host: Input, reading: String? = nil, span: ClosedRange<CGFloat>? = nil) -> String? {
         let c = bounds(rail.polygon), h = bounds(host.polygon)
+        let v0 = span?.lowerBound ?? c.minY, v1 = span?.upperBound ?? c.maxY
         let characters = host.source.filter { !$0.isWhitespace }.map(String.init)
         guard !characters.isEmpty, h.height > 0 else { return nil }
         let pitch = h.height / CGFloat(characters.count)
         var base = characters.indices.filter { k in
             let top = h.minY + CGFloat(k) * pitch
-            return min(top + pitch, c.maxY) - max(top, c.minY) >= min(pitch, c.height) / 4
+            return min(top + pitch, v1) - max(top, v0) >= min(pitch, v1 - v0) / 4
         }.map { characters[$0] }
         func isKanji(_ s: String) -> Bool { s.unicodeScalars.contains(where: kanji) }
         while let first = base.first, !isKanji(first) { base.removeFirst() }
         while let last = base.last, !isKanji(last) { base.removeLast() }
-        return base.isEmpty ? nil : base.joined() + "=" + rail.source
+        return base.isEmpty ? nil : base.joined() + "=" + (reading ?? rail.source)
     }
 
-    private static func rubyRails(_ inputs: [Input]) -> [Int: Int] {
+    /// Ruby rails as (rail, host, reread crop): the crop is the rail's across extent along the whole kanji run of
+    /// the host cells it overlaps (a quarter cell past each end), stopping at cells another rail of that host
+    /// overlaps. The detector often boxes only part of a small ruby; the crop is read again for the full reading.
+    static func rubyCrops(_ inputs: [Input]) -> [(rail: Int, host: Int, crop: CGRect)] {
+        let rails = rubyRails(inputs)
+        return rails.keys.sorted().compactMap { i in
+            let host = rails[i]!, c = bounds(inputs[i].polygon), h = bounds(inputs[host].polygon)
+            let characters = inputs[host].source.filter { !$0.isWhitespace }.map(\.unicodeScalars)
+            guard !characters.isEmpty, h.height > 0 else { return nil }
+            let pitch = h.height / CGFloat(characters.count)
+            func cells(_ r: CGRect) -> [Int] {
+                characters.indices.filter { k in
+                    let top = h.minY + CGFloat(k) * pitch
+                    return min(top + pitch, r.maxY) - max(top, r.minY) >= min(pitch, r.height) / 4
+                }
+            }
+            let isKanji = characters.map { $0.contains(where: kanji) }
+            let taken = Set(rails.filter { $0.key != i && $0.value == host }.flatMap { cells(bounds(inputs[$0.key].polygon)) })
+            let own = cells(c).filter { isKanji[$0] && !taken.contains($0) }
+            guard var first = own.min(), var last = own.max() else { return nil }
+            while first > 0 && isKanji[first - 1] && !taken.contains(first - 1) { first -= 1 }
+            while last + 1 < characters.count && isKanji[last + 1] && !taken.contains(last + 1) { last += 1 }
+            let top = min(c.minY, h.minY + (CGFloat(first) - 0.25) * pitch)
+            let bottom = max(c.maxY, h.minY + (CGFloat(last) + 1.25) * pitch)
+            return (i, host, CGRect(x: c.minX, y: top, width: c.width, height: bottom - top))
+        }
+    }
+
+    static func rubyRails(_ inputs: [Input]) -> [Int: Int] {
         let boxes = inputs.map { bounds($0.polygon) }
         var rails: [Int: Int] = [:]
         for (i, rail) in inputs.enumerated() where rail.vertical {

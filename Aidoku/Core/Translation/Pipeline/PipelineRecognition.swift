@@ -426,8 +426,42 @@ enum PipelineRecognition {
         return NativeCoreMLRecognitionPreprocessor.plan(polygon: ordered ?? polygon)
     }
 
+    /// One crop read (padded like a line) as its characters, each with the along extent of the steps that emitted
+    /// it, as fractions of the padded crop in reading order; nil when the crop cannot be planned or read.
+    static func readCharacters(_ polygon: [CGPoint], frame: NativeOCRRGBAFrame, engine: PipelineRecognitionEngine,
+                               rank: @escaping @Sendable () -> Int = { 0 })
+        async throws -> (read: Read, characters: [(text: String, span: ClosedRange<Double>)])? {
+        guard let plan = plan(polygon), plan.resizedWidth > 0 else { return nil }
+        let output = try await engine.withHandle(rank: rank) { model in
+            try await predictCompact(plan, frame: frame, model: model, engine: engine)
+        }
+        guard let output else { return nil }
+        let pointer = output.compact.dataPointer.assumingMemoryBound(to: Float.self)
+        let timeStride = output.compact.strides[1].intValue
+        var runs: [ClosedRange<Int>] = [], previous = 0
+        for step in 0..<plan.bucket.timeSteps {
+            let index = Int(pointer[step * timeStride])
+            if index > 0 {
+                if index == previous, let last = runs.last { runs[runs.count - 1] = last.lowerBound...step } else { runs.append(step...step) }
+            }
+            previous = index
+        }
+        // The n-gram arbiter swaps characters one for one, so the runs still line up with the text.
+        let text = output.read.text.map(String.init)
+        guard text.count == runs.count else { return (output.read, []) }
+        let columns = Double(plan.bucket.width) / Double(plan.bucket.timeSteps), width = Double(plan.resizedWidth)
+        return (output.read, zip(text, runs).map { character, run in
+            (character, min(1, Double(run.lowerBound) * columns / width)...min(1, Double(run.upperBound + 1) * columns / width))
+        })
+    }
+
     private static func predict(_ plan: NativeCoreMLRecognitionPreprocessor.Plan, frame: NativeOCRRGBAFrame,
                                 model: MLModel, engine: PipelineRecognitionEngine) async throws -> Read? {
+        try await predictCompact(plan, frame: frame, model: model, engine: engine)?.read
+    }
+
+    private static func predictCompact(_ plan: NativeCoreMLRecognitionPreprocessor.Plan, frame: NativeOCRRGBAFrame,
+                                model: MLModel, engine: PipelineRecognitionEngine) async throws -> (read: Read, compact: MLMultiArray)? {
         guard let tensor = NativeCoreMLRecognitionPreprocessor.prepare(frame: frame, plan: plan) else { return nil }
         let width = tensor.bucket.width
         let input = try MLMultiArray(shape: [1, 3, 48, NSNumber(value: width)], dataType: .float32)
@@ -451,7 +485,7 @@ enum PipelineRecognition {
         let decoded = try NativeCoreMLCTCDecoder.decode(
             output: compact, dictionary: engine.dictionary, expectedShape: [1, tensor.bucket.timeSteps],
             languageModel: engine.languageModel)
-        return Read(text: decoded.text, confidence: decoded.confidence)
+        return (Read(text: decoded.text, confidence: decoded.confidence), compact)
     }
 
     /// A new handle's first (cold, about 0.3 s) prediction, on a blank 32 x 300 vertical line, run

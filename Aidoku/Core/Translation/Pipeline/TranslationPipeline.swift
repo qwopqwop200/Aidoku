@@ -206,11 +206,20 @@ enum TranslationPipeline {
                 } catch { failures.append("s3: \(error)") }
             }
             // S4
-            classified = await timings.record(Stage.group) {
+            let grouped = await timings.record(Stage.group) {
                 let grouped = PipelineGrouping.group(read, layout: layout, pageSize: pageSize, raster: front.gray,
                                                direction: page.readingDirection)
                 return PipelineGrouping.mergeColumns(PipelineRoleFilter.classify(grouped, layout: layout), raster: front.gray,
                                                      pageSize: pageSize, layout: layout, direction: page.readingDirection)
+            }
+            if let frame = front.frame {
+                let lines = read
+                classified = await timings.record(Stage.group) {
+                    await PipelineGrouping.rereadRuby(grouped, lines: lines, frame: frame, engine: models.recognition,
+                                                      rank: hooks.recognitionRank)
+                }
+            } else {
+                classified = grouped
             }
         }
         // S5 (LLM or replay) reads only the S4 text, bounds and roles: it starts before S4b, whose
