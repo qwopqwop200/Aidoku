@@ -448,22 +448,28 @@ enum PipelineParagraphGrouping {
         return order
     }
 
-    /// Intercolumn ruby: a kana-only singleton
-    /// column at most 1/1.5 as wide, just right of ONE kanji column and within its extent, is
-    /// erased with that host and never translated, unless it continues another column end to end.
+    /// Intercolumn ruby: a kana-only singleton column at most 1/1.5 as wide, just right of ONE kanji column and within
+    /// its extent, is erased with that host and never translated, unless it continues another column end to end or its
+    /// kana are not smaller than the host's characters (pitch over 0.8 of the host's: a dialogue column, not ruby).
+    /// Horizontal ruby is the same rotated: a kana row just above one kanji row.
     private static func kanji(_ s: Unicode.Scalar) -> Bool { (0x3400...0x9FFF).contains(s.value) || (0xF900...0xFAFF).contains(s.value) }
 
-    /// "base=reading": the host column's characters (taken as evenly spaced along it) that the reading's along
+    /// `r` in ruby axes: `u` across, increasing toward the ruby side (right of a column, above a row), `v` along.
+    private static func rubyAxes(_ r: CGRect, vertical: Bool) -> (u0: CGFloat, u1: CGFloat, v0: CGFloat, v1: CGFloat) {
+        vertical ? (r.minX, r.maxX, r.minY, r.maxY) : (-r.maxY, -r.minY, r.minX, r.maxX)
+    }
+
+    /// "base=reading": the host line's characters (taken as evenly spaced along it) that the reading's along
     /// extent (`span`, default the rail's) overlaps by at least a quarter cell (or a quarter of a shorter extent),
     /// trimmed to kanji at both ends; nil when none is left.
     static func rubyHint(_ rail: Input, host: Input, reading: String? = nil, span: ClosedRange<CGFloat>? = nil) -> String? {
-        let c = bounds(rail.polygon), h = bounds(host.polygon)
-        let v0 = span?.lowerBound ?? c.minY, v1 = span?.upperBound ?? c.maxY
+        let c = rubyAxes(bounds(rail.polygon), vertical: host.vertical), h = rubyAxes(bounds(host.polygon), vertical: host.vertical)
+        let v0 = span?.lowerBound ?? c.v0, v1 = span?.upperBound ?? c.v1
         let characters = host.source.filter { !$0.isWhitespace }.map(String.init)
-        guard !characters.isEmpty, h.height > 0 else { return nil }
-        let pitch = h.height / CGFloat(characters.count)
+        guard !characters.isEmpty, h.v1 > h.v0 else { return nil }
+        let pitch = (h.v1 - h.v0) / CGFloat(characters.count)
         var base = characters.indices.filter { k in
-            let top = h.minY + CGFloat(k) * pitch
+            let top = h.v0 + CGFloat(k) * pitch
             return min(top + pitch, v1) - max(top, v0) >= min(pitch, v1 - v0) / 4
         }.map { characters[$0] }
         func isKanji(_ s: String) -> Bool { s.unicodeScalars.contains(where: kanji) }
@@ -478,7 +484,9 @@ enum PipelineParagraphGrouping {
     static func rubyCrops(_ inputs: [Input]) -> [(rail: Int, host: Int, crop: CGRect)] {
         let rails = rubyRails(inputs)
         return rails.keys.sorted().compactMap { i in
+            // Re-read covers column ruby; row ruby keeps its detected reading.
             let host = rails[i]!, c = bounds(inputs[i].polygon), h = bounds(inputs[host].polygon)
+            guard inputs[host].vertical else { return nil }
             let characters = inputs[host].source.filter { !$0.isWhitespace }.map(\.unicodeScalars)
             guard !characters.isEmpty, h.height > 0 else { return nil }
             let pitch = h.height / CGFloat(characters.count)
@@ -503,23 +511,27 @@ enum PipelineParagraphGrouping {
     static func rubyRails(_ inputs: [Input]) -> [Int: Int] {
         let boxes = inputs.map { bounds($0.polygon) }
         var rails: [Int: Int] = [:]
-        for (i, rail) in inputs.enumerated() where rail.vertical {
-            let c = boxes[i], text = rail.source.unicodeScalars
-            guard c.height > c.width, !text.isEmpty, text.allSatisfy(PipelineReplyText.isKana) else { continue }
+        for (i, rail) in inputs.enumerated() {
+            let vertical = rail.vertical, c = rubyAxes(boxes[i], vertical: vertical), text = rail.source.unicodeScalars
+            guard c.v1 - c.v0 > c.u1 - c.u0, !text.isEmpty, text.allSatisfy(PipelineReplyText.isKana) else { continue }
+            let width = c.u1 - c.u0
             let hosts = inputs.indices.filter { j in
-                let h = boxes[j], size = h.width, gap = c.minX - h.maxX
-                return j != i && inputs[j].vertical && h.height > size && c.width*1.5 <= size
+                let h = rubyAxes(boxes[j], vertical: vertical), size = h.u1 - h.u0, gap = c.u0 - h.u1
+                return j != i && inputs[j].vertical == vertical && h.v1 - h.v0 > size && width*1.5 <= size
                     && inputs[j].source.unicodeScalars.contains(where: kanji)
                     && gap >= -size/4 && gap <= size/2
-                    && c.minY >= h.minY - size/4 && c.maxY <= h.maxY + size/4
+                    && c.v0 >= h.v0 - size/4 && c.v1 <= h.v1 + size/4
             }
             guard hosts.count == 1, let host = hosts.first else { continue }
+            let h = rubyAxes(boxes[host], vertical: vertical)
+            let hostCharacters = inputs[host].source.filter { !$0.isWhitespace }.count
+            guard (c.v1 - c.v0) / CGFloat(text.count) <= 0.8 * (h.v1 - h.v0) / CGFloat(max(1, hostCharacters)) else { continue }
             let continues = inputs.indices.contains { j in
-                let p = boxes[j], glyph = min(c.width, p.width)
-                let gap = max(c.minY, p.minY) - min(c.maxY, p.maxY)
-                return j != i && j != host && inputs[j].vertical && max(c.width, p.width) >= boxes[host].width*0.75
-                    && max(c.width, p.width) <= glyph*1.8 && abs(c.midX - p.midX) <= glyph/2
-                    && gap >= -min(c.height, p.height)/4 && gap <= glyph*0.75
+                let p = rubyAxes(boxes[j], vertical: vertical), across = p.u1 - p.u0, glyph = min(width, across)
+                let gap = max(c.v0, p.v0) - min(c.v1, p.v1)
+                return j != i && j != host && inputs[j].vertical == vertical && max(width, across) >= (h.u1 - h.u0)*0.75
+                    && max(width, across) <= glyph*1.8 && abs((c.u0 + c.u1)/2 - (p.u0 + p.u1)/2) <= glyph/2
+                    && gap >= -min(c.v1 - c.v0, p.v1 - p.v0)/4 && gap <= glyph*0.75
             }
             if !continues { rails[i] = host }
         }

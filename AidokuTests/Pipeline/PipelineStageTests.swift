@@ -223,6 +223,24 @@ struct PipelineStageTests {
         #expect(blocks.first?.sourceText == "漢字です" && blocks.first?.lines.count == 2)
     }
 
+    /// Horizontal ruby: a small kana row just above a kanji row is its reading, not text.
+    @Test func groupingReadsRubyAboveAHorizontalRow() {
+        let host = textLine(100, 100, 400, 40, "青山素子です", vertical: false)
+        let ruby = textLine(100, 82, 130, 18, "あおやま", vertical: false)
+        let blocks = PipelineGrouping.group([host, ruby], layout: [], pageSize: CGSize(width: 1000, height: 1400))
+        #expect(blocks.count == 1)
+        #expect(blocks.first?.sourceText == "青山素子です" && blocks.first?.readings == ["青山=あおやま"])
+    }
+
+    /// A narrow kana column whose characters are as large as its neighbour's is dialogue, not ruby: it stays text.
+    @Test func groupingKeepsAFullSizeKanaColumnAsText() {
+        let host = textLine(400, 100, 44, 240, "条件ありや", vertical: true)
+        let speech = textLine(450, 100, 22, 150, "やから", vertical: true)
+        let blocks = PipelineGrouping.group([host, speech], layout: [], pageSize: CGSize(width: 1000, height: 1400))
+        #expect(blocks.contains { $0.sourceText.contains("やから") })
+        #expect(blocks.allSatisfy { $0.readings == nil })
+    }
+
     private func textLine(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ text: String, vertical: Bool) -> PipelineLine {
         PipelineLine(polygon: rect(x, y, w, h), bounds: CGRect(x: x, y: y, width: w, height: h), vertical: vertical,
                      detectionScore: 0.9, text: text, confidence: 0.95)
