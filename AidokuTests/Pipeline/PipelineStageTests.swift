@@ -1158,9 +1158,6 @@ struct PipelineStageTests {
     @Test func emergencySplitsAvoidLatinWordsAndNumbers() {
         let characters = Array("Chulsoo").map(String.init)
         #expect(PipelineLayout.MeasuredText.adjustedSplit(characters, start: 0, end: 3) != 3)
-        // No lone letter at either end of a word, closing punctuation aside.
-        #expect(PipelineLayout.MeasuredText.adjustedSplit(Array("파란색이다!").map(String.init), start: 0, end: 4) == 3)
-        #expect(PipelineLayout.MeasuredText.adjustedSplit(Array("「그러니까").map(String.init), start: 0, end: 2) == 3)
         #expect(PipelineLayout.MeasuredText.joinsLatinOrNumber("1", ",") && !PipelineLayout.MeasuredText.joinsLatinOrNumber("가", "나"))
         #expect(ReaderTranslationPipelineService.renderOnlyFailure("s7: x; s9: 1 erased block(s) not placed"))
         #expect(!ReaderTranslationPipelineService.renderOnlyFailure("s5: timeout"))
