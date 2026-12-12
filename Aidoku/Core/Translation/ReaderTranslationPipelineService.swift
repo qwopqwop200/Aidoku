@@ -216,19 +216,6 @@ actor ReaderTranslationPipelineService {
         return await storedPage(key, cache: diskCache, source: source)
     }
 
-    /// The stored provider answer of a page, one list per band (one for a page that is not tall); "Flag this page".
-    func storedTranslation(cacheKey key: String, source: CGImage) async -> [[PipelineStoredTranslation]] {
-        guard let diskCache else { return [] }
-        let bands = ReaderTranslationTallPage.bands(source)
-        var output: [[PipelineStoredTranslation]] = []
-        for rows in bands {
-            let rowKey = bands.count > 1 ? ReaderTranslationTallPage.bandKey(key, rows) : key
-            let data = try? await diskCache.data(for: Self.blocksKey(rowKey), kind: .translation)
-            output.append(data.flatMap(PipelineStoredTranslation.decode) ?? [])
-        }
-        return output
-    }
-
     /// Concurrent lookups of one page share one read and decode, run off this actor.
     private func storedPage(_ key: String, cache: ReaderTranslationDiskCache, source: CGImage?) async -> CGImage? {
         // A lookup without the source cannot rebuild patches, so it never stands in for one with it.

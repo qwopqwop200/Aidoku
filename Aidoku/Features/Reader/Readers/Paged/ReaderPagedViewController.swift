@@ -1464,7 +1464,7 @@ extension ReaderPagedViewController: UIContextMenuInteractionDelegate {
                 .first(where: { $0.imageView === pageView })?.translationPage
             let saveTranslatedAction = ReaderTranslationImageExporter.saveAction(page: translationPage, presenter: self)
             var actions = [shareAction, saveToPhotosAction, saveTranslatedAction, reloadAction]
-                + ReaderTranslationPageFlag.actions(page: translationPage, presenter: self)
+                + ReaderTranslationRetranslate.actions(page: translationPage)
 
             if self.usesDoublePages {
                 for (index, pageViewController) in self.pageViewControllers.materialized {

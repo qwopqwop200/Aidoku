@@ -965,8 +965,6 @@
 "SAVE_TRANSLATED_IMAGE" = "Save Translated Image";
 "TRANSLATED_IMAGE_SAVE_FAILED" = "Failed to render the translated image. Wait for translation to finish and try again.";
 "RETRANSLATE_PAGE" = "Retranslate This Page";
-"FLAG_PAGE" = "Flag This Page";
-"FLAG_PAGE_SAVED" = "Saved to Documents/FlaggedPages/%@.";
 "TRANSLATION_STATUS_RECOGNIZING" = "Recognizing text";
 "TRANSLATION_STATUS_TRANSLATING" = "Translating";
 "TRANSLATION_STATUS_PAINTING" = "Painting";

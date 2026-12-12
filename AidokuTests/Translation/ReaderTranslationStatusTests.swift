@@ -51,32 +51,4 @@ struct ReaderTranslationStatusTests {
         requests.remove("k")
         #expect(!requests.request(for: "k", request, priority: .foreground, send: send).joined)
     }
-
-    @MainActor @Test func flagSavesImagesAndReport() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("FlaggedPages-\(UUID())")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 6)).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 4, height: 6))
-        }
-        let report = ReaderTranslationPageFlag.Report(
-            flaggedAt: "2026-12-12T00:00:00Z", appVersion: "1", sourceId: "s", chapterId: "c", page: 3, pageKey: "p",
-            cacheKey: "k", imageWidth: 4, imageHeight: 6, provider: "openai", model: "m", sourceLanguage: "auto",
-            targetLanguage: "ko", pipelineVersion: "v", renderVersion: "r",
-            regions: [.init(band: 0, id: 1, source: "本当に", translation: "정말", role: .dialogue)])
-        let folder = try ReaderTranslationPageFlag.save(source: image, translated: image, report: report, under: root,
-                                                        at: Date(timeIntervalSince1970: 0))
-        #expect(folder.lastPathComponent.hasSuffix("-p3"))
-        for name in ["source.png", "translated.jpg", "report.json"] {
-            #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path))
-        }
-        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent("report.json"))) as? [String: Any]
-        #expect(json?["model"] as? String == "m" && json?["page"] as? Int == 3)
-        let regions = json?["regions"] as? [[String: Any]]
-        #expect(regions?.first?["translation"] as? String == "정말" && regions?.first?["role"] as? String == "dialogue")
-        // Without a translated image only the source and report are written.
-        let second = try ReaderTranslationPageFlag.save(source: image, translated: nil, report: report,
-                                                        under: root.appendingPathComponent("b"), at: Date())
-        #expect(!FileManager.default.fileExists(atPath: second.appendingPathComponent("translated.jpg").path))
-    }
 }

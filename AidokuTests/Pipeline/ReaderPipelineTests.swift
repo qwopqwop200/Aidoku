@@ -452,7 +452,8 @@ struct ReaderPipelineAdmissionTests {
         // The stored translation is replaced too.
         var stored: [String?] = []
         for _ in 0..<500 where stored.first != "다시 번역한 글" {
-            stored = await service.storedTranslation(cacheKey: "k", source: page).flatMap { $0.map(\.translation) }
+            let data = try? await disk.data(for: "k-blocks", kind: .translation)
+            stored = (data.flatMap(PipelineStoredTranslation.decode) ?? []).map(\.translation)
             if stored.first != "다시 번역한 글" { try await Task.sleep(nanoseconds: 20_000_000) }
         }
         #expect(!stored.isEmpty && stored.allSatisfy { $0 == "다시 번역한 글" })
