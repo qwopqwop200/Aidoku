@@ -105,6 +105,8 @@ struct PipelineBlock: Sendable, Codable, Equatable {
     var ground: CGRect? = nil
     /// S9 only: a single narration column on an all-narration page stays a vertical column (page 0099).
     var keepsColumn: Bool? = nil
+    /// Ruby beside the source as "base=reading" (S4), sent to S5 as a pronunciation hint.
+    var readings: [String]? = nil
 }
 
 /// Symmetric clean spans about `centre` (page x) for rows `top + i * step` (page px).

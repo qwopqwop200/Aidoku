@@ -21,6 +21,8 @@ enum PipelineParagraphGrouping {
         let vertical: Bool
         /// Ruby lines erased with the group but not part of its text.
         var readings: [Int] = []
+        /// "base=reading" per ruby line: the host characters it sits beside and its kana (S5 hint).
+        var readingHints: [String] = []
     }
 
     /// A line in reading axes: `u` across (increasing to the next column / row), `v` along the line.
@@ -90,6 +92,7 @@ enum PipelineParagraphGrouping {
         return components.map { members in
             var group = assemble(members, inputs)
             group.readings = rails.keys.sorted().filter { members.contains(rails[$0]!) }
+            group.readingHints = group.readings.compactMap { rubyHint(inputs[$0], host: inputs[rails[$0]!]) }
             return group
         }
     }
@@ -448,8 +451,26 @@ enum PipelineParagraphGrouping {
     /// Intercolumn ruby: a kana-only singleton
     /// column at most 1/1.5 as wide, just right of ONE kanji column and within its extent, is
     /// erased with that host and never translated, unless it continues another column end to end.
+    private static func kanji(_ s: Unicode.Scalar) -> Bool { (0x3400...0x9FFF).contains(s.value) || (0xF900...0xFAFF).contains(s.value) }
+
+    /// "base=reading": the host column's characters (taken as evenly spaced along it) that the rail overlaps by at
+    /// least a quarter cell (or a quarter of a shorter rail), trimmed to kanji at both ends; nil when none is left.
+    private static func rubyHint(_ rail: Input, host: Input) -> String? {
+        let c = bounds(rail.polygon), h = bounds(host.polygon)
+        let characters = host.source.filter { !$0.isWhitespace }.map(String.init)
+        guard !characters.isEmpty, h.height > 0 else { return nil }
+        let pitch = h.height / CGFloat(characters.count)
+        var base = characters.indices.filter { k in
+            let top = h.minY + CGFloat(k) * pitch
+            return min(top + pitch, c.maxY) - max(top, c.minY) >= min(pitch, c.height) / 4
+        }.map { characters[$0] }
+        func isKanji(_ s: String) -> Bool { s.unicodeScalars.contains(where: kanji) }
+        while let first = base.first, !isKanji(first) { base.removeFirst() }
+        while let last = base.last, !isKanji(last) { base.removeLast() }
+        return base.isEmpty ? nil : base.joined() + "=" + rail.source
+    }
+
     private static func rubyRails(_ inputs: [Input]) -> [Int: Int] {
-        func kanji(_ s: Unicode.Scalar) -> Bool { (0x3400...0x9FFF).contains(s.value) || (0xF900...0xFAFF).contains(s.value) }
         let boxes = inputs.map { bounds($0.polygon) }
         var rails: [Int: Int] = [:]
         for (i, rail) in inputs.enumerated() where rail.vertical {

@@ -150,6 +150,9 @@ enum TranslationHTTPCodec {
                 : "Task/style guidance; other rules take priority: \(configuration.instructions)")
         }
         if request.imageJPEG != nil { rules.append(imageInstructions) }
+        if request.segments.contains(where: { !($0.readings ?? []).isEmpty }) {
+            rules.append("readings (when present) pair part of source with the small reading printed beside it, as base=reading; they show how that name or word is pronounced. Use them for names; they are not extra text to translate.")
+        }
         if filtersSFX || filtersBackground {
             if request.translatesPageLettering == true && request.imageJPEG != nil {
                 rules.append("type: " + pageRoleDescriptions)
@@ -389,6 +392,7 @@ enum TranslationHTTPCodec {
                 if request.imageJPEG != nil || request.filtersBackground == true, let bounds = segment.bounds {
                     item["box_2d"] = gemmaBox2D(bounds)
                 }
+                if let readings = segment.readings, !readings.isEmpty { item["readings"] = readings }
                 return item
             },
         ]

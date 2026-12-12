@@ -101,7 +101,8 @@ enum PipelineGrouping {
             // Ruby readings are erased with the block (S6 uses its lines) but are not part of its text or bounds.
             return PipelineBlock(id: 0, lines: members + group.readings.map { usable[$0] }, bounds: bounds, polygon: group.polygon,
                 vertical: group.vertical, readingOrder: 0,
-                sourceText: joinedText(members.map(\.text)), balloon: balloon, measureBounds: measured, detectedBalloon: balloon)
+                sourceText: joinedText(members.map(\.text)), balloon: balloon, measureBounds: measured, detectedBalloon: balloon,
+                readings: group.readingHints.isEmpty ? nil : group.readingHints)
         }
         return ordered(blocks, layout: layout, pageSize: pageSize, raster: raster, direction: direction)
     }

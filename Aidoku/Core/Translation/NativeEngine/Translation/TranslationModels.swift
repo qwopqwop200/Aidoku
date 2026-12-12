@@ -105,6 +105,8 @@ struct RemoteTranslationSegment: Codable, Hashable, Sendable {
     let id: String
     let text: String
     var bounds: [Double]? = nil
+    /// Printed readings beside the source, "base=reading" (absent from coding when nil, so other keys are unchanged).
+    var readings: [String]? = nil
 }
 
 /// Provider classification whose spelling/schema was validated, not independent
@@ -532,7 +534,8 @@ extension RemoteTranslationRequest {
 
     func canonicalizedForTranslationSemantics() -> CanonicalRemoteTranslationRequest {
         let canonical = replacingSegments(segments.enumerated().map { index, segment in
-            RemoteTranslationSegment(id: Self.batchLocalSegmentID(at: index), text: segment.text, bounds: segment.bounds)
+            RemoteTranslationSegment(id: Self.batchLocalSegmentID(at: index), text: segment.text, bounds: segment.bounds,
+                                     readings: segment.readings)
         })
         return CanonicalRemoteTranslationRequest(request: canonical, callerSegmentIDs: segments.map(\.id))
     }

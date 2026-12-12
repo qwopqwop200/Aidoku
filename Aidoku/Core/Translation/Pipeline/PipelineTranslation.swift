@@ -19,7 +19,8 @@ enum PipelineTranslation {
                          imageJPEG: Data?, glossary: PipelineGlossary? = nil) -> [RemoteTranslationRequest] {
         let segments = translatable(blocks).map { block in
             RemoteTranslationSegment(id: segmentID(block), text: block.sourceText,
-                bounds: normalizedBounds(block.bounds, pageSize: pageSize))
+                bounds: normalizedBounds(block.bounds, pageSize: pageSize),
+                readings: block.readings)
         }
         // Over the cap, the page is split into equal requests (33 -> 17 + 16, not 32 + 1).
         let parts = (segments.count + RemoteTranslationRequest.maximumSegments - 1) / RemoteTranslationRequest.maximumSegments
