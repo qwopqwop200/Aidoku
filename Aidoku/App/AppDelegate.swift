@@ -189,6 +189,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             let imageCache = Nuke.ImageCache() // memory cache
             dataCache?.sizeLimit = 500 * 1024 * 1024
             imageCache.costLimit = 100 * 1024 * 1024
+            // Nuke's default 10% entry limit (10 MB) never caches a full-size page, so a page decoded ahead for
+            // translation was decoded again on the turn; a quarter still keeps four pages within the same total.
+            imageCache.entryCostLimit = 0.25
             $0.dataCache = dataCache
             $0.imageCache = imageCache
             $0.dataLoader = dataLoader
