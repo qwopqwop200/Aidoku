@@ -161,11 +161,6 @@ struct ReaderTranslationSettingsView: View {
 
     private var requestSection: some View {
         Section {
-            Picker(NSLocalizedString("TRANSLATION_API_FORMAT"), selection: persistedSettings.custom.apiProtocol) {
-                Text("Responses").tag(RemoteTranslationProtocol.responses)
-                Text("Chat Completions").tag(RemoteTranslationProtocol.chatCompletions)
-            }
-            .accessibilityIdentifier("translation.apiProtocol")
             Picker(NSLocalizedString("TRANSLATION_REASONING"), selection: persistedSettings.reasoningEffort) {
                 ForEach(OpenAIReasoningEffort.allCases, id: \.self) { effort in
                     Text(reasoningTitle(effort)).tag(effort)
@@ -175,6 +170,11 @@ struct ReaderTranslationSettingsView: View {
             Picker(NSLocalizedString("TRANSLATION_CONCURRENCY"), selection: concurrency) {
                 ForEach(concurrencyChoices, id: \.self) { Text(String($0)).tag($0) }
             }
+            Picker(NSLocalizedString("TRANSLATION_API_FORMAT"), selection: persistedSettings.custom.apiProtocol) {
+                Text("Responses").tag(RemoteTranslationProtocol.responses)
+                Text("Chat Completions").tag(RemoteTranslationProtocol.chatCompletions)
+            }
+            .accessibilityIdentifier("translation.apiProtocol")
         } header: {
             Text(NSLocalizedString("TRANSLATION_REQUEST_OPTIONS"))
         }
