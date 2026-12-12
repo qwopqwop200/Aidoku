@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreML
+import CoreText
 import Foundation
 import Testing
 @testable import Aidoku
@@ -592,6 +593,13 @@ struct PipelineStageTests {
         }
         // A space-separated run of marks joins its neighbour instead of standing alone.
         #expect(PipelineLayout.MeasuredText.glued(["그래", "……", "「", "가자"]) == ["그래 ……", "「 가자"])
+        // Tidy breaks leave no lone letter at either end of a word, punctuation aside; strict ones allow the leading one.
+        let word = PipelineLayout.MeasuredText("안녕하세요 그래! 다", font: CTFontCreateWithName("AppleSDGothicNeo-Regular" as CFString, 40, nil))
+            .paragraphs[0]
+        #expect(PipelineLayout.MeasuredText.adjustedSplit(word[0], start: 0, end: 1, strict: true, tidy: true) == 2)
+        #expect(PipelineLayout.MeasuredText.adjustedSplit(word[0], start: 0, end: 4, strict: true, tidy: true) == 3)
+        #expect(PipelineLayout.MeasuredText.adjustedSplit(word[0], start: 0, end: 1, strict: true) == 1)
+        #expect(word[1].breaks.indices.dropFirst().allSatisfy { word[1].breaks[$0] & 4 != 0 })
     }
 
     @Test func layoutPrefersWholeWordsWhenTheSizeCostIsSmall() {

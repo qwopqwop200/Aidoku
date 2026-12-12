@@ -134,12 +134,12 @@ enum PipelineLayout {
         /// `horizontalFit` wraps by text (`MeasuredText.id`), flags and limit: the size searches repeat most of them.
         var wraps: [WrapKey: (lines: [String], widest: CGFloat, widths: [CGFloat], split: Bool)] = [:]
     }
-    struct WrapKey: Hashable { var id: Int, fill: Bool, strict: Bool, limit: CGFloat }
+    struct WrapKey: Hashable { var id: Int, fill: Bool, strict: Bool, tidy: Bool, limit: CGFloat }
     @TaskLocal static var memo: Memo?
 
     /// Everything `placeBlock` reads (its text follows from the block, but for the `fill` and `strict` flags).
     struct FitInput: Hashable {
-        var block: PipelineBlock, fill: Bool, strict: Bool, page: CGRect, obstacles: [CGRect], placedFrames: [CGRect]
+        var block: PipelineBlock, fill: Bool, strict: Bool, tidy: Bool, page: CGRect, obstacles: [CGRect], placedFrames: [CGRect]
         var source: CGFloat, cap: CGFloat, limit: CGFloat?, balloons: [CGRect], spill: Bool, splitWords: Bool, flatSpans: Bool, hold: Bool
 
         func hash(into hasher: inout Hasher) {
@@ -149,7 +149,7 @@ enum PipelineLayout {
             }
             hasher.combine(obstacles.count); hasher.combine(placedFrames.count)
             hasher.combine(source); hasher.combine(cap); hasher.combine(limit)
-            hasher.combine([fill, strict, spill, splitWords, flatSpans, hold])
+            hasher.combine([fill, strict, tidy, spill, splitWords, flatSpans, hold])
         }
     }
 
@@ -168,9 +168,33 @@ enum PipelineLayout {
         // The held run first: it matches the plain run unless a re-fit took the `hold` branch, so then it is the plain run.
         let diverged = Diverged()
         let held = $holdDiverged.withValue(diverged) { place(blocks, pageSize: pageSize, hold: true) }
-        guard diverged.raised else { return held }
+        guard diverged.raised else { return tidied(held, blocks) }
         let plain = place(blocks, pageSize: pageSize, hold: false)
-        return gains(plain, held, keep: { !loneLetter($1) || loneLetter($0) }) ? held : plain
+        return tidied(gains(plain, held, keep: { !loneLetter($1) || loneLetter($0) }) ? held : plain, blocks)
+    }
+
+    /// Re-wraps horizontal text with a lone letter at either end of a word (punctuation aside) at its size inside its
+    /// frame, kept with no more lines and fewer lone letters: size, frame and every other block stay as they were.
+    private static func tidied(_ placed: [PipelinePlacedText], _ blocks: [PipelineBlock]) -> [PipelinePlacedText] {
+        func lone(_ lines: [String]) -> Int {
+            lines.count < 2 ? 0 : lines.filter { line in
+                line.filter { !$0.isWhitespace && !MeasuredText.closing.contains($0) && !MeasuredText.opening.contains($0)
+                    && !MeasuredText.ellipses.contains($0) }.count == 1
+            }.count
+        }
+        let byID = Dictionary(blocks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return placed.map { item in
+            guard !item.vertical, lone(item.lines) > 0, let block = byID[item.blockID] else { return item }
+            var text = measured(block)
+            text.strict = true
+            text.tidy = true
+            let inset = strokeWidth(for: block, fontPixels: item.fontPixels)
+            let fit = horizontalFit(text, size: item.fontPixels, width: max(1, item.frame.width - 2 * inset) / widthSlack)
+            guard fit.lines.count <= item.lines.count, lone(fit.lines) < lone(item.lines) else { return item }
+            var output = item
+            output.lines = fit.lines
+            return output
+        }
     }
 
     /// `trial` sets the blocks `plain` does, none smaller, each passing `keep(before, after)`, and (`larger`) one larger.
@@ -2338,7 +2362,7 @@ enum PipelineLayout {
             var offsets: [CGFloat]
             /// `couples(previous word, this word)` within the paragraph (false for the first word).
             var couplesPrevious = false
-            /// Per grapheme index: bit 0 a bad strict break before it, bit 1 a bad relaxed one (`breakFlags`).
+            /// Per grapheme index: bit 0 a bad strict break before it, bit 1 a bad relaxed one, bit 2 a bad tidy one (`breakFlags`).
             var breaks: [UInt8] = []
         }
         var paragraphs: [[Word]]
@@ -2346,6 +2370,9 @@ enum PipelineLayout {
         var characterCount: Int
         /// Korean phrase coupling, no lone trailing syllable, no line-initial suffix mark.
         var strict = true
+        /// Strict, and no lone letter at either end of a word of two or more (punctuation aside). Only `tidied` uses it,
+        /// after layout, inside each frame at its size (as a strict rule it shrank 52 of 830 pages).
+        var tidy = false
         /// An over-long word, or any word after a one-letter line, starts on the line before it when two or more of its
         /// letters fit there (a flattened column whose short first word would sit alone on a line; pages 0425, 0764, 0811).
         var fill = false
@@ -2452,17 +2479,23 @@ enum PipelineLayout {
         }
 
         /// `adjustedSplit` over a word's precomputed `breaks`.
-        static func adjustedSplit(_ word: Word, start: Int, end: Int, strict: Bool) -> Int {
-            let mask: UInt8 = strict ? 1 : 2
+        static func adjustedSplit(_ word: Word, start: Int, end: Int, strict: Bool, tidy: Bool = false) -> Int {
+            let mask: UInt8 = tidy ? 4 : strict ? 1 : 2
             return adjustedSplit(count: word.characters.count, start: start, end: end) { word.breaks[$0] & mask != 0 }
         }
 
-        /// Bit 0: `breaksBadly(strict: true)`, bit 1: `breaksBadly(strict: false)`, per index below the count.
+        /// Bit 0: `breaksBadly(strict: true)`, bit 1: `breaksBadly(strict: false)`, bit 2: strict or a lone letter
+        /// at either end of the word (punctuation aside), per index below the count.
         static func breakFlags(_ characters: [String]) -> [UInt8] {
-            characters.indices.map { index in
+            let letters = characters.map { !$0.allSatisfy { closing.contains($0) || opening.contains($0) || ellipses.contains($0) } }
+            let total = letters.filter { $0 }.count
+            var head = 0
+            return characters.indices.map { index in
+                if index > 0, letters[index - 1] { head += 1 }
                 guard index > 0 else { return 0 }
-                return (breaksBadly(characters, at: index, strict: true) ? 1 : 0)
-                    | (breaksBadly(characters, at: index, strict: false) ? 2 : 0)
+                let strict = breaksBadly(characters, at: index, strict: true)
+                let lone = total >= 2 && (head == 1 || total - head == 1)
+                return (strict ? 1 : 0) | (breaksBadly(characters, at: index, strict: false) ? 2 : 0) | (strict || lone ? 4 : 0)
             }
         }
 
@@ -2546,7 +2579,7 @@ enum PipelineLayout {
                     if fill, !current.isEmpty, word.width > limit(lines.count) || current.filter({ $0 != " " }).count < 2 {
                         var end = 0
                         while end < word.characters.count, width + spaceWidth + word.offsets[end + 1] <= limit(lines.count) { end += 1 }
-                        end = Self.adjustedSplit(word, start: 0, end: end, strict: strict)
+                        end = Self.adjustedSplit(word, start: 0, end: end, strict: strict, tidy: tidy)
                         if end >= 2, end < word.characters.count {
                             current += " " + word.characters[0..<end].joined()
                             width += spaceWidth + word.offsets[end]
@@ -2567,7 +2600,7 @@ enum PipelineLayout {
                     while start < word.characters.count {
                         var end = start + 1
                         while end < word.characters.count, word.offsets[end + 1] - word.offsets[start] <= limit(lines.count) { end += 1 }
-                        end = Self.adjustedSplit(word, start: start, end: end, strict: strict)
+                        end = Self.adjustedSplit(word, start: start, end: end, strict: strict, tidy: tidy)
                         current = word.characters[start..<end].joined()
                         width = word.offsets[end] - word.offsets[start]
                         if end < word.characters.count { flush() }
@@ -2597,7 +2630,7 @@ enum PipelineLayout {
                     if !current.isEmpty { result.append(current.joined()); current = []; used = 0 }
                     var start = 0
                     while word.characters.count - start > cells {
-                        let end = Self.adjustedSplit(word, start: start, end: start + cells, strict: strict)
+                        let end = Self.adjustedSplit(word, start: start, end: start + cells, strict: strict, tidy: tidy)
                         result.append(word.characters[start..<end].joined())
                         start = end
                     }
@@ -2623,7 +2656,7 @@ enum PipelineLayout {
     static func horizontalFit(_ text: MeasuredText, size: CGFloat, width: CGFloat) -> Fit {
         let scale = size / referenceSize
         let limit = max(width * widthSlack, 1) / scale
-        let key = text.id.map { WrapKey(id: $0, fill: text.fill, strict: text.strict, limit: limit) }
+        let key = text.id.map { WrapKey(id: $0, fill: text.fill, strict: text.strict, tidy: text.tidy, limit: limit) }
         let wrapped = key.flatMap { memo?.wraps[$0] } ?? {
             let wrapped = text.wrap(limits: { _ in limit })
             if let key { memo?.wraps[key] = wrapped }
@@ -2794,7 +2827,7 @@ enum PipelineLayout {
                                    limit: CGFloat? = nil, balloons: [CGRect] = [], spill: Bool = false,
                                    splitWords: Bool = false, flatSpans: Bool = false, hold: Bool = false) -> PipelinePlacedText {
         let input = memo.map { _ in
-            FitInput(block: block, fill: text.fill, strict: text.strict, page: page, obstacles: obstacles, placedFrames: placedFrames,
+            FitInput(block: block, fill: text.fill, strict: text.strict, tidy: text.tidy, page: page, obstacles: obstacles, placedFrames: placedFrames,
                      source: source, cap: cap, limit: limit, balloons: balloons, spill: spill, splitWords: splitWords, flatSpans: flatSpans, hold: hold)
         }
         if let input, let fit = memo?.fits[input] { return fit }
