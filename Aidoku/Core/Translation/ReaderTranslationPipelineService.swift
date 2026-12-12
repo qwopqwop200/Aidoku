@@ -1,5 +1,3 @@
-import CoreGraphics
-import Foundation
 import UIKit
 
 /// App-side owner of the page pipeline: resource policy, provider call, admission and cache.
@@ -338,11 +336,8 @@ actor ReaderTranslationPipelineService {
             try Task.checkCancellation()
             return PageOutput(image: image, timings: nil, fromCache: true)
         }
-        var storedBlocks: [PipelineStoredTranslation]?
-        if let key, let cache, let data = try? await cache.data(for: Self.blocksKey(key), kind: .translation) {
-            storedBlocks = PipelineStoredTranslation.decode(data)
-        }
-        let replayBlocks = storedBlocks
+        let replayBlocks: [PipelineStoredTranslation]? = if let key, let cache,
+            let data = try? await cache.data(for: Self.blocksKey(key), kind: .translation) { PipelineStoredTranslation.decode(data) } else { nil }
         try Task.checkCancellation()
         let translationGeneration = await cache?.currentGeneration(settings: settings, kind: .translation)
         let layoutGeneration = await cache?.currentGeneration(settings: settings, kind: .layout)

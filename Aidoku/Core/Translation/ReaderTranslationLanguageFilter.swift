@@ -141,6 +141,4 @@ enum ReaderTranslationLanguageFilter {
         return (allowed.isEmpty || allowed.contains(where: hanLanguages.contains)) &&
             !isAlreadyTargetLanguage(text, target: policy.targetLanguage)
     }
-
-
 }

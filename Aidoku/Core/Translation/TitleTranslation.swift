@@ -1,6 +1,5 @@
 import Combine
 import SwiftUI
-import UIKit
 
 // BEGIN METADATA PROMPT CONTRACT
 enum TitleTranslationKind: String, CaseIterable {

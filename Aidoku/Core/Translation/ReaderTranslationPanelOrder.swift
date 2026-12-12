@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 
 /// Partial RTL reading order from clearly separated panels and disjoint vertical-text
