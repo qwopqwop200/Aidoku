@@ -42,14 +42,16 @@ struct TitleView: View {
         if let subtitle {
             VStack(alignment: .leading) {
                 TranslatedTitleText(title, kind: .sourceLabel)
-                    .font(.title3.weight(.semibold))
+                    .font(.title3)
+                    .fontWeight(.semibold)
                 TranslatedTitleText(subtitle, kind: .sourceLabel)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
         } else {
             TranslatedTitleText(title, kind: .sourceLabel)
-                .font(.title3.weight(.semibold))
+                .font(.title3)
+                .fontWeight(.semibold)
         }
     }
 }

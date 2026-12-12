@@ -79,7 +79,8 @@ struct HomeBigScrollerView: View {
 
                                 VStack(alignment: .leading, spacing: 6) {
                                     TranslatedTitleText(entry.title, kind: .manga)
-                                        .font(.title3.weight(.semibold))
+                                        .font(.title3)
+                                        .fontWeight(.semibold)
                                         .lineLimit(3)
                                         .multilineTextAlignment(.leading)
                                     if let authors = entry.authors, !authors.isEmpty {
