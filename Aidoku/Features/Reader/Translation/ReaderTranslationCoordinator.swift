@@ -98,6 +98,11 @@ final class ReaderTranslationCoordinator {
     private var pipelineLookaheadFinished: Set<String> = []
     private var lookaheadPace = ReaderTranslationLookaheadPace()
     private var pipelineLookaheadCount = 0
+    /// Running look-ahead within this many pages is kept (at least `pipelineLookaheadCount`).
+    private var pipelineLookaheadKeepCount = 0
+    /// Visible page keys when a chapter change began. Until other pages show, the reader still lists the previous
+    /// chapter, so running look-ahead (the next chapter's pages) is neither pruned nor re-placed.
+    private var chapterChangeVisibleKeys: Set<String>?
     private let pipelineLoader: ReaderTranslationImageLoader
 
     private struct ScrollVisibility: Equatable {
@@ -281,6 +286,7 @@ final class ReaderTranslationCoordinator {
 
     /// Chapter change: look-ahead is pruned by the next sync, so a next-chapter page in flight is kept.
     func cancel() {
+        chapterChangeVisibleKeys = Set(owner?.translationVisiblePages.compactMap { $0.sourcePage?.translationCacheKey } ?? [])
         pipelinePages.allObjects.forEach { $0.cancelPipelineWork() }
     }
 
@@ -298,6 +304,7 @@ final class ReaderTranslationCoordinator {
         updateMetadataActivity(active: false)
         pipelinePages.allObjects.forEach(releasePage)
         pipelinePages.removeAllObjects()
+        chapterChangeVisibleKeys = nil
         cancelPipelineLookahead()
     }
 
@@ -345,7 +352,8 @@ final class ReaderTranslationCoordinator {
         }
         let identity = owner.translationChapterKey + ":" + String(owner.translationCurrentPageIndex)
         var delay: UInt64 = 80_000_000
-        if navigationIdentity != identity {
+        let turned = navigationIdentity != identity
+        if turned {
             dismissFailureNotice()
             navigationIdentity = identity
             let now = ProcessInfo.processInfo.systemUptime
@@ -360,7 +368,15 @@ final class ReaderTranslationCoordinator {
             }
             cancelSynchronization()
         }
-        guard !isScrubbing, synchronizationTask == nil else { return }
+        guard !isScrubbing else { return }
+        // A turn onto pages already showing their translation starts no visible work: no settling needed, so
+        // the page is reported ready and the look-ahead window moves on at once.
+        if turned, settings.automaticallyTranslate, !visible.isEmpty, visible.allSatisfy(\.isPresentingPipeline) {
+            cancelSynchronization()
+            synchronizeVisiblePages()
+            return
+        }
+        guard synchronizationTask == nil else { return }
         synchronizationTask = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: delay) } catch { return }
             guard !Task.isCancelled, let self else { return }
@@ -373,7 +389,10 @@ final class ReaderTranslationCoordinator {
         guard let owner, isVisible, UIApplication.shared.applicationState == .active else { return }
         let settings = pageSettings()
         let persistsCache = owner.translationPersistsCache
-        for page in owner.translationVisiblePages {
+        let visible = owner.translationVisiblePages
+        ReaderTranslationDiagnostics.record("pipeline_sync", count: visible.count, code: visible.filter(\.isPresentingPipeline).count,
+                                            outcome: visible.filter { $0.imageView?.image == nil || $0.hasPipelineWork }.count)
+        for page in visible {
             guard settings.automaticallyTranslate else { page.hidePipeline(); continue }
             pipelinePages.add(page)
             page.processPipeline(settings: settings, persistsCache: persistsCache, onPresented: { [weak self] in
@@ -433,26 +452,38 @@ extension ReaderTranslationCoordinator {
         }
         let settings = pageSettings()
         guard settings.shouldProcessReaderPages else { cancelPipelineLookahead(); return }
+        guard !isChangingChapter(owner) else { return }
         let (base, grows) = Self.pipelineLookaheadBaseCount(visible: owner.translationVisiblePages, settings: settings)
         pipelineLookaheadCount = lookaheadPace.count(
             base: base, limit: nil, growth: grows ? Self.pipelineLookaheadMemoryGrowth(base: base) : 0)
-        let targets = Self.pipelineLookaheadPages(
-            upcoming: owner.translationUpcomingPages, visible: owner.translationVisiblePages,
-            currentIndex: owner.translationCurrentPageIndex, settings: settings, count: pipelineLookaheadCount)
+        // A pending visible page only holds back new pages: running ones inside the window it gets once presented
+        // are kept, not cancelled on the turn and restarted when it presents.
+        let grownBase = PipelinePerformanceProfile.current.lookaheadCount(automatic: 2)
+        pipelineLookaheadKeepCount = grows ? pipelineLookaheadCount : max(pipelineLookaheadCount, lookaheadPace.count(
+            base: grownBase, limit: nil, growth: Self.pipelineLookaheadMemoryGrowth(base: grownBase)))
+        func pages(_ count: Int) -> [Page] {
+            Self.pipelineLookaheadPages(
+                upcoming: owner.translationUpcomingPages, visible: owner.translationVisiblePages,
+                currentIndex: owner.translationCurrentPageIndex, settings: settings, count: count)
+        }
+        let targets = pages(pipelineLookaheadCount)
         let unit = ReaderTranslationSplitGeometry.unit
         func key(_ page: Page, _ crop: CGRect = unit) -> String {
             ReaderTranslationPipelineService.cacheKey(page: page.translationCacheKey, crop: crop, settings: settings)
         }
-        retainPipelineLookahead(targets, owner: owner, settings: settings)
+        retainPipelineLookahead(pipelineLookaheadKeepCount > pipelineLookaheadCount ? pages(pipelineLookaheadKeepCount) : targets,
+                                owner: owner, settings: settings)
         for page in targets {
             let taskKey = key(page)
             guard pipelineLookahead[taskKey] == nil, !pipelineLookaheadFinished.contains(taskKey) else { continue }
             let splitsWidePages = owner.translationWidePageLayout(for: page) == .halves
             let direction = settings.readingDirection
             let loader = pipelineLoader
+            let trace = ReaderTranslationDiagnostics.makeContext(pageKey: page.translationCacheKey)
             pipelineLookahead[taskKey] = Task { [weak self] in
                 defer { if let self, !Task.isCancelled { self.pipelineLookahead[taskKey] = nil } }
                 let started = ProcessInfo.processInfo.systemUptime
+                ReaderTranslationDiagnostics.record("pipeline_lookahead_begin", context: trace)
                 do {
                     // Pages still in memory need no source; a stored page is rebuilt over it by translatePage
                     // (memory only: a sourceless disk read of a patch row is read, inflated and dropped).
@@ -488,9 +519,13 @@ extension ReaderTranslationCoordinator {
                         if pipelineLookaheadFinished.count >= 256 { pipelineLookaheadFinished.removeAll() }
                         pipelineLookaheadFinished.insert(taskKey)
                     }
-                    ReaderTranslationDiagnostics.record("pipeline_lookahead_finished", page: page.index + 1, count: crops.count)
+                    ReaderTranslationDiagnostics.record("pipeline_lookahead_finished", page: page.index + 1, count: crops.count,
+                                                        context: trace)
                 } catch {
                     // Offscreen failures never surface; the page retries when visible.
+                    ReaderTranslationDiagnostics.record("pipeline_lookahead_failed", code: (error as NSError).code, context: trace,
+                        elapsedMilliseconds: (ProcessInfo.processInfo.systemUptime - started) * 1000,
+                        outcome: error is CancellationError ? 1 : 2)
                 }
             }
         }
@@ -568,12 +603,21 @@ extension ReaderTranslationCoordinator {
     /// A turn cancels look-ahead behind the reader or beyond the window (plus one page) without waiting
     /// for the debounce, which rapid flips keep restarting.
     private func prunePipelineLookahead() {
-        guard #available(iOS 18.0, *), !pipelineLookahead.isEmpty, let owner else { return }
+        guard #available(iOS 18.0, *), !pipelineLookahead.isEmpty, let owner, !isChangingChapter(owner) else { return }
         let settings = pageSettings()
         let keep = Self.pipelineLookaheadPages(
             upcoming: owner.translationUpcomingPages, visible: owner.translationVisiblePages,
-            currentIndex: owner.translationCurrentPageIndex, settings: settings, count: pipelineLookaheadCount + 1)
+            currentIndex: owner.translationCurrentPageIndex, settings: settings, count: pipelineLookaheadKeepCount + 1)
         retainPipelineLookahead(keep, owner: owner, settings: settings)
+    }
+
+    /// Whether the reader still shows the pages it showed when the chapter change began (or none yet).
+    private func isChangingChapter(_ owner: ReaderViewController) -> Bool {
+        guard let keys = chapterChangeVisibleKeys else { return false }
+        let visible = Set(owner.translationVisiblePages.compactMap { $0.sourcePage?.translationCacheKey })
+        if visible.isEmpty || visible == keys { return true }
+        chapterChangeVisibleKeys = nil
+        return false
     }
 
     private func cancelPipelineLookahead() {
