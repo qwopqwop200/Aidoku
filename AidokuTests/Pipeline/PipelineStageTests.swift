@@ -600,6 +600,11 @@ struct PipelineStageTests {
         #expect(PipelineLayout.MeasuredText.adjustedSplit(word[0], start: 0, end: 4, strict: true, tidy: true) == 3)
         #expect(PipelineLayout.MeasuredText.adjustedSplit(word[0], start: 0, end: 1, strict: true) == 1)
         #expect(word[1].breaks.indices.dropFirst().allSatisfy { word[1].breaks[$0] & 4 != 0 })
+        // A word with a dot run inside splits right after it, never inside the run.
+        let dotted = PipelineLayout.MeasuredText("죄송했습니다...그만", font: CTFontCreateWithName("AppleSDGothicNeo-Regular" as CFString, 40, nil))
+            .paragraphs[0][0]
+        #expect(PipelineLayout.MeasuredText.adjustedSplit(dotted, start: 0, end: 4, strict: true, tidy: true) == 9)
+        #expect(PipelineLayout.MeasuredText.adjustedSplit(dotted, start: 0, end: 7, strict: true, tidy: true) == 9)
     }
 
     @Test func layoutPrefersWholeWordsWhenTheSizeCostIsSmall() {

@@ -173,24 +173,28 @@ enum PipelineLayout {
         return tidied(gains(plain, held, keep: { !loneLetter($1) || loneLetter($0) }) ? held : plain, blocks)
     }
 
-    /// Re-wraps horizontal text with a lone letter at either end of a word (punctuation aside) at its size inside its
-    /// frame, kept with no more lines and fewer lone letters: size, frame and every other block stay as they were.
+    /// Re-wraps split horizontal text by the `tidy` breaks (no lone letter at a word end, split words after their dot
+    /// runs, no line opening on dots) at its size inside its frame, kept with no more lines and no more lone letters or
+    /// dot-led lines: size, frame and every other block stay as they were.
     private static func tidied(_ placed: [PipelinePlacedText], _ blocks: [PipelineBlock]) -> [PipelinePlacedText] {
-        func lone(_ lines: [String]) -> Int {
-            lines.count < 2 ? 0 : lines.filter { line in
+        func bad(_ lines: [String]) -> Int {
+            guard lines.count >= 2 else { return 0 }
+            let lone = lines.filter { line in
                 line.filter { !$0.isWhitespace && !MeasuredText.closing.contains($0) && !MeasuredText.opening.contains($0)
                     && !MeasuredText.ellipses.contains($0) }.count == 1
             }.count
+            let dotLed = lines.dropFirst().filter { $0.first.map { $0 == "." || MeasuredText.ellipses.contains($0) } ?? false }.count
+            return lone + dotLed
         }
         let byID = Dictionary(blocks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return placed.map { item in
-            guard !item.vertical, lone(item.lines) > 0, let block = byID[item.blockID] else { return item }
+            guard !item.vertical, item.lines.count >= 2, let block = byID[item.blockID] else { return item }
             var text = measured(block)
             text.strict = true
             text.tidy = true
             let inset = strokeWidth(for: block, fontPixels: item.fontPixels)
             let fit = horizontalFit(text, size: item.fontPixels, width: max(1, item.frame.width - 2 * inset) / widthSlack)
-            guard fit.lines.count <= item.lines.count, lone(fit.lines) < lone(item.lines) else { return item }
+            guard fit.lines != item.lines, fit.lines.count <= item.lines.count, bad(fit.lines) <= bad(item.lines) else { return item }
             var output = item
             output.lines = fit.lines
             return output
@@ -2484,18 +2488,34 @@ enum PipelineLayout {
             return adjustedSplit(count: word.characters.count, start: start, end: end) { word.breaks[$0] & mask != 0 }
         }
 
-        /// Bit 0: `breaksBadly(strict: true)`, bit 1: `breaksBadly(strict: false)`, bit 2: strict or a lone letter
-        /// at either end of the word (punctuation aside), per index below the count.
+        /// Bit 0: `breaksBadly(strict: true)`, bit 1: `breaksBadly(strict: false)`, bit 2 (`tidy`): strict, or inside a dot
+        /// run, or before marks and spaces only, or a lone letter at either end of a run of letters between dot runs, or
+        /// (a word with a dot run inside, "니다...윽") anywhere but right after one; per index below the count.
         static func breakFlags(_ characters: [String]) -> [UInt8] {
-            let letters = characters.map { !$0.allSatisfy { closing.contains($0) || opening.contains($0) || ellipses.contains($0) } }
-            let total = letters.filter { $0 }.count
-            var head = 0
+            func dots(_ character: String) -> Bool { character.allSatisfy { $0 == "." || ellipses.contains($0) } }
+            func mark(_ character: String) -> Bool {
+                character.allSatisfy { $0.isWhitespace || closing.contains($0) || opening.contains($0) || ellipses.contains($0) }
+            }
+            // Runs of letters between dot runs, as (start, end) grapheme ranges.
+            var segment = [Int](repeating: 0, count: characters.count), next = 0, letters: [Int] = []
+            for (index, character) in characters.enumerated() {
+                if index > 0, dots(characters[index - 1]), !dots(character) { next += 1 }
+                segment[index] = next
+                if letters.count <= next { letters.append(0) }
+                if !mark(character) { letters[next] += 1 }
+            }
+            let boundaries = characters.indices.filter { $0 > 0 && dots(characters[$0 - 1]) && !dots(characters[$0]) }
             return characters.indices.map { index in
-                if index > 0, letters[index - 1] { head += 1 }
                 guard index > 0 else { return 0 }
                 let strict = breaksBadly(characters, at: index, strict: true)
-                let lone = total >= 2 && (head == 1 || total - head == 1)
-                return (strict ? 1 : 0) | (breaksBadly(characters, at: index, strict: false) ? 2 : 0) | (strict || lone ? 4 : 0)
+                let inDots = dots(characters[index - 1]) && dots(characters[index])
+                let alone = characters[index...].allSatisfy(mark)
+                let run = segment[index - 1], total = letters[run]
+                let head = characters[..<index].indices.filter { segment[$0] == run && !mark(characters[$0]) }.count
+                let lone = segment[index] == run && total >= 2 && (head == 1 || total - head == 1)
+                let offBoundary = !boundaries.isEmpty && !boundaries.contains(index)
+                let tidy = strict || inDots || alone || lone || offBoundary
+                return (strict ? 1 : 0) | (breaksBadly(characters, at: index, strict: false) ? 2 : 0) | (tidy ? 4 : 0)
             }
         }
 
