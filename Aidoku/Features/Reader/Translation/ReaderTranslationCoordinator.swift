@@ -81,6 +81,7 @@ final class ReaderTranslationCoordinator {
     private var observers: [NSObjectProtocol] = []
     private var failureNotice: UIView?
     private var failureNoticeTask: Task<Void, Never>?
+    private let statusView = ReaderTranslationStatusView()
     private let metadataOwner = UUID()
     private var metadataActivityTask: Task<Void, Never>?
     private var metadataPaused = false
@@ -138,6 +139,11 @@ final class ReaderTranslationCoordinator {
             })
         }
         observers.append(NotificationCenter.default.addObserver(
+            forName: ReaderTranslationPage.stageChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.updateStatus() }
+        })
+        observers.append(NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
         ) { [weak self] _ in
             // Visible pages keep their work; offscreen look-ahead restarts later.
@@ -192,6 +198,21 @@ final class ReaderTranslationCoordinator {
         failureNoticeTask = nil
         failureNotice?.removeFromSuperview()
         failureNotice = nil
+    }
+
+    /// The waiting pill names the least advanced visible page still translating.
+    private func updateStatus() {
+        let stage = isVisible ? owner?.translationVisiblePages.compactMap(\.waitingStage).min() : nil
+        if stage != nil, statusView.superview == nil, let host = owner?.viewIfLoaded {
+            host.addSubview(statusView)
+            statusView.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                statusView.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor, constant: 8),
+                statusView.centerXAnchor.constraint(equalTo: host.safeAreaLayoutGuide.centerXAnchor),
+                statusView.leadingAnchor.constraint(greaterThanOrEqualTo: host.safeAreaLayoutGuide.leadingAnchor, constant: 16)
+            ])
+        }
+        statusView.update(stage)
     }
 
     private func showFailureNotice(_ error: Error) {
@@ -305,6 +326,7 @@ final class ReaderTranslationCoordinator {
         updateMetadataActivity(active: false)
         pipelinePages.allObjects.forEach(releasePage)
         pipelinePages.removeAllObjects()
+        updateStatus()
         chapterChangeVisibleKeys = nil
         cancelPipelineLookahead()
     }
@@ -353,6 +375,7 @@ final class ReaderTranslationCoordinator {
             page.cancelPipelineWork()
             pipelinePages.remove(page)
         }
+        updateStatus()
         let identity = owner.translationChapterKey + ":" + String(owner.translationCurrentPageIndex)
         var delay: UInt64 = 80_000_000
         let turned = navigationIdentity != identity

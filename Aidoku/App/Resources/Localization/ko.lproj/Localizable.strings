@@ -923,6 +923,12 @@
 "LOCAL_IMAGE_IMPORT_TEXT" = "사진 또는 이미지 파일을 바로 가져오거나, CBZ 또는 ZIP 파일을 선택하여 읽을 수 있습니다.";
 "SAVE_TRANSLATED_IMAGE" = "번역된 이미지 저장";
 "TRANSLATED_IMAGE_SAVE_FAILED" = "번역 이미지를 만들지 못했습니다. 번역이 완료된 후 다시 시도해 주세요.";
+"RETRANSLATE_PAGE" = "이 페이지 다시 번역";
+"FLAG_PAGE" = "문제 페이지로 저장";
+"FLAG_PAGE_SAVED" = "Documents/FlaggedPages/%@에 저장했습니다.";
+"TRANSLATION_STATUS_RECOGNIZING" = "글자 인식 중";
+"TRANSLATION_STATUS_TRANSLATING" = "번역 중";
+"TRANSLATION_STATUS_PAINTING" = "그리는 중";
 "SAVE_SHARED_IMAGES" = "공유 이미지 보관";
 "SAVE_SHARED_IMAGES_HELP" = "끄면 공유 이미지를 닫을 때 삭제하고, 읽기 기록과 번역 캐시도 남기지 않습니다.";
 "TRANSLATION_LARGE_FILTER_OPTIONS" = "긴 필터 목록 포함";

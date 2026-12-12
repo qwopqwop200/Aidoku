@@ -420,6 +420,44 @@ struct ReaderPipelineAdmissionTests {
         #expect(rebuilt?.width == width && rebuilt?.height == height)
     }
 
+    /// "Retranslate this page" reads no cached bitmap, stored translation or finished provider request: the provider
+    /// is asked again and its answer replaces the cached page. Its consumer hears the stages in order; a cached page none.
+    @Test func refreshSkipsEveryCacheAndReportsStages() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PipelineRefresh-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = ReaderTranslationDiskCache(directory: root)
+        let calls = PipelineSentIDs(), stages = PipelineSentIDs()
+        let service = ReaderTranslationPipelineService(
+            translateBlocks: { blocks, _, _, _, _ in
+                calls.append([blocks.count])
+                let answer = calls.ids.count == 1 ? "가" : "다시 번역한 글"
+                return blocks.map { var output = $0; output.translation = answer; return output }
+            },
+            diskCache: disk, observesMemoryWarnings: false)
+        var settings = ReaderTranslationSettings(defaults: UserDefaults(suiteName: "PipelineRefresh-\(UUID())")!)
+        settings.sourceLanguage = "auto"
+        let page = PipelineSyntheticPages.make()
+        let hear: @Sendable (PipelinePageStage) -> Void = { stages.append([$0.rawValue]) }
+        let first = try await service.translatePage(page, cacheKey: "k", settings: settings, stage: hear)
+        #expect(!first.fromCache && calls.ids.count == 1)
+        #expect(stages.ids == [0, 1, 2])
+        let cached = try await service.translatePage(page, cacheKey: "k", settings: settings, stage: hear)
+        #expect(cached.fromCache && calls.ids.count == 1 && stages.ids.count == 3)
+
+        let refreshed = try await service.translatePage(page, cacheKey: "k", settings: settings, refresh: true)
+        #expect(!refreshed.fromCache && calls.ids.count == 2)
+        #expect(try PipelinePageRaster(refreshed.image).rgba != PipelinePageRaster(first.image).rgba)
+        let after = try await service.translatePage(page, cacheKey: "k", settings: settings)
+        #expect(after.fromCache && after.image === refreshed.image)
+        // The stored translation is replaced too.
+        var stored: [String?] = []
+        for _ in 0..<500 where stored.first != "다시 번역한 글" {
+            stored = await service.storedTranslation(cacheKey: "k", source: page).flatMap { $0.map(\.translation) }
+            if stored.first != "다시 번역한 글" { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
+        #expect(!stored.isEmpty && stored.allSatisfy { $0 == "다시 번역한 글" })
+    }
+
     /// A page left while its provider call runs and then shown again joins that call instead of paying twice.
     @Test func reenteredPageJoinsItsRunningProviderCall() async throws {
         let gate = PipelineGate(), calls = PipelineSentIDs()

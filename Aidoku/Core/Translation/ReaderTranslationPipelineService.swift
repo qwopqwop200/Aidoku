@@ -51,10 +51,12 @@ actor ReaderTranslationPipelineService {
     private final class Flight {
         let task: Task<PageOutput, Error>
         let priorities: TranslationRequestPrioritySet
+        let stages: PipelineStageRelay
         var consumers = 0
-        init(task: Task<PageOutput, Error>, priorities: TranslationRequestPrioritySet) {
+        init(task: Task<PageOutput, Error>, priorities: TranslationRequestPrioritySet, stages: PipelineStageRelay) {
             self.task = task
             self.priorities = priorities
+            self.stages = stages
         }
     }
     private var memoryObserver: NSObjectProtocol?
@@ -214,6 +216,19 @@ actor ReaderTranslationPipelineService {
         return await storedPage(key, cache: diskCache, source: source)
     }
 
+    /// The stored provider answer of a page, one list per band (one for a page that is not tall); "Flag this page".
+    func storedTranslation(cacheKey key: String, source: CGImage) async -> [[PipelineStoredTranslation]] {
+        guard let diskCache else { return [] }
+        let bands = ReaderTranslationTallPage.bands(source)
+        var output: [[PipelineStoredTranslation]] = []
+        for rows in bands {
+            let rowKey = bands.count > 1 ? ReaderTranslationTallPage.bandKey(key, rows) : key
+            let data = try? await diskCache.data(for: Self.blocksKey(rowKey), kind: .translation)
+            output.append(data.flatMap(PipelineStoredTranslation.decode) ?? [])
+        }
+        return output
+    }
+
     /// Concurrent lookups of one page share one read and decode, run off this actor.
     private func storedPage(_ key: String, cache: ReaderTranslationDiskCache, source: CGImage?) async -> CGImage? {
         // A lookup without the source cannot rebuild patches, so it never stands in for one with it.
@@ -244,41 +259,57 @@ actor ReaderTranslationPipelineService {
     /// one computation (foreground promotes a look-ahead), cancelled with its last consumer.
     /// `reusesImage: false` (downloads) never returns a cached (lossy) bitmap: stored translations are
     /// replayed through the pipeline and results are still stored, outside the shared memory cache.
+    /// `refresh` (the reader's "retranslate") reads no cached bitmap, stored translation or finished provider
+    /// request and starts its own computation; its result replaces the cached page. `stage` hears where the
+    /// computation is (nothing for a cached page); a consumer joining a running page hears its latest stage.
     func translatePage(
         _ source: CGImage, cacheKey key: String?, persists: Bool = true, settings: ReaderTranslationSettings,
-        priority: TranslationRequestPriority = .foreground, reusesImage: Bool = true,
-        partial: (@Sendable (CGImage) async -> Void)? = nil
+        priority: TranslationRequestPriority = .foreground, reusesImage: Bool = true, refresh: Bool = false,
+        partial: (@Sendable (CGImage) async -> Void)? = nil, stage: (@Sendable (PipelinePageStage) -> Void)? = nil
     ) async throws -> PageOutput {
         try Task.checkCancellation()
         let bands = ReaderTranslationTallPage.bands(source)
         if bands.count > 1 {
             return try await translateBands(source, bands: bands, cacheKey: key, persists: persists, settings: settings,
-                                            priority: priority, reusesImage: reusesImage, partial: partial)
+                                            priority: priority, reusesImage: reusesImage, refresh: refresh,
+                                            partial: partial, stage: stage)
         }
-        guard let key else { return try await compute(source, key: nil, persists: false, settings: settings, priority: priority) }
+        let relay = PipelineStageRelay(stage)
+        guard let key else {
+            return try await compute(source, key: nil, persists: false, settings: settings, priority: priority, stages: relay)
+        }
         guard reusesImage else {
-            return try await compute(source, key: key, persists: persists, settings: settings, priority: priority, reusesImage: false)
+            return try await compute(source, key: key, persists: persists, settings: settings, priority: priority,
+                                     reusesImage: false, stages: relay)
         }
-        if let image = memory.image(for: key) { return PageOutput(image: image, timings: nil, fromCache: true) }
+        if refresh {
+            paidRequests.remove(key)
+        } else if let image = memory.image(for: key) {
+            return PageOutput(image: image, timings: nil, fromCache: true)
+        }
         let flight: Flight
         let consumer = UUID()
-        if let existing = inflight[key] {
+        if !refresh, let existing = inflight[key] {
             flight = existing
             flight.priorities.set(priority, for: consumer)
         } else {
             let priorities = TranslationRequestPrioritySet()
             priorities.set(priority, for: consumer)
+            let stages = PipelineStageRelay()
             let task = Task { [weak self] () throws -> PageOutput in
                 guard let self else { throw CancellationError() }
                 let output = try await self.compute(source, key: key, persists: persists, settings: settings,
-                                                    priority: .shared(priorities))
+                                                    priority: .shared(priorities), reusesImage: !refresh,
+                                                    replays: !refresh, stages: stages)
                 await self.remember(output.image, for: key)
                 return output
             }
-            flight = Flight(task: task, priorities: priorities)
+            flight = Flight(task: task, priorities: priorities, stages: stages)
+            // A running page left behind (refresh) keeps its own consumers.
             inflight[key] = flight
         }
         flight.consumers += 1
+        if let stage { flight.stages.observe(consumer, stage) }
         defer { leave(key, flight, consumer) }
         // A cancelled consumer returns at once instead of waiting for the others' page.
         return try await PipelineResumeOnce.result(of: flight.task)
@@ -288,9 +319,12 @@ actor ReaderTranslationPipelineService {
     /// finishes; `partial` gets the page after each band but the last.
     private func translateBands(
         _ source: CGImage, bands: [Range<Int>], cacheKey key: String?, persists: Bool, settings: ReaderTranslationSettings,
-        priority: TranslationRequestPriority, reusesImage: Bool, partial: (@Sendable (CGImage) async -> Void)?
+        priority: TranslationRequestPriority, reusesImage: Bool, refresh: Bool, partial: (@Sendable (CGImage) async -> Void)?,
+        stage: (@Sendable (PipelinePageStage) -> Void)?
     ) async throws -> PageOutput {
-        if reusesImage, let key, let image = memory.image(for: key) { return PageOutput(image: image, timings: nil, fromCache: true) }
+        if reusesImage, !refresh, let key, let image = memory.image(for: key) {
+            return PageOutput(image: image, timings: nil, fromCache: true)
+        }
         let parts = bands.compactMap { ReaderTranslationTallPage.crop(source, $0) }
         guard parts.count == bands.count, let canvas = ReaderTranslationTallPage.canvas(source) else { throw Failure.imageUnavailable }
         var timings = PipelineTimings(), fromCache = true, done = 0
@@ -299,7 +333,8 @@ actor ReaderTranslationPipelineService {
                 let bandKey = key.map { ReaderTranslationTallPage.bandKey($0, rows) }
                 group.addTask {
                     (rows, try await self.translatePage(part, cacheKey: bandKey, persists: persists, settings: settings,
-                                                        priority: priority, reusesImage: reusesImage))
+                                                        priority: priority, reusesImage: reusesImage, refresh: refresh,
+                                                        stage: stage))
                 }
             }
             for try await (rows, output) in group {
@@ -316,6 +351,7 @@ actor ReaderTranslationPipelineService {
     }
 
     private func leave(_ key: String, _ flight: Flight, _ consumer: UUID) {
+        flight.stages.remove(consumer)
         // A paid request that outlives the page then waits behind the visible page's work.
         flight.priorities.set(.prefetch, for: consumer)
         flight.consumers -= 1
@@ -329,7 +365,7 @@ actor ReaderTranslationPipelineService {
 
     private func compute(
         _ source: CGImage, key: String?, persists: Bool, settings: ReaderTranslationSettings, priority: TranslationRequestPriority,
-        reusesImage: Bool = true
+        reusesImage: Bool = true, replays: Bool = true, stages: PipelineStageRelay
     ) async throws -> PageOutput {
         try Task.checkCancellation()
         let cache = key == nil || !persists ? nil : diskCache
@@ -337,7 +373,8 @@ actor ReaderTranslationPipelineService {
             try Task.checkCancellation()
             return PageOutput(image: image, timings: nil, fromCache: true)
         }
-        let replayBlocks: [PipelineStoredTranslation]? = if let key, let cache,
+        stages.send(.recognizing)
+        let replayBlocks: [PipelineStoredTranslation]? = if replays, let key, let cache,
             let data = try? await cache.data(for: Self.blocksKey(key), kind: .translation) { PipelineStoredTranslation.decode(data) } else { nil }
         try Task.checkCancellation()
         let translationGeneration = await cache?.currentGeneration(settings: settings, kind: .translation)
@@ -369,6 +406,8 @@ actor ReaderTranslationPipelineService {
             } : nil
         defer { jpegTask?.cancel() }
         let translator: PipelineTranslator = { page, blocks in
+            stages.send(.translating)
+            defer { stages.send(.painting) }
             do {
                 if let replayBlocks { return Self.replay(replayBlocks, onto: blocks) }
                 try Task.checkCancellation()
@@ -921,9 +960,10 @@ final class PipelinePaidRequests: @unchecked Sendable {
         }
     }
 
-    func remove(_ key: String, id: UUID) {
+    /// Without `id`, whatever request `key` holds (a retranslation must not join the finished one).
+    func remove(_ key: String, id: UUID? = nil) {
         lock.withLock {
-            guard entries[key]?.id == id else { return }
+            guard let entry = entries[key], id == nil || entry.id == id else { return }
             entries[key] = nil
             order.removeAll { $0 == key }
         }
@@ -935,6 +975,43 @@ final class PipelinePaidRequests: @unchecked Sendable {
             order.removeAll()
         }
     }
+}
+
+/// Where a page's computation is, for the reader's waiting status.
+enum PipelinePageStage: Int, Comparable, Sendable {
+    case recognizing, translating, painting
+
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+/// Fans one computation's stage out to its consumers; a consumer that joins late hears the latest stage at once.
+final class PipelineStageRelay: @unchecked Sendable {
+    typealias Observer = @Sendable (PipelinePageStage) -> Void
+    private let lock = NSLock()
+    private var stage: PipelinePageStage?
+    private var observers: [UUID: Observer] = [:]
+
+    init(_ observer: Observer? = nil) {
+        if let observer { observers[UUID()] = observer }
+    }
+
+    func send(_ stage: PipelinePageStage) {
+        let observers = lock.withLock {
+            self.stage = stage
+            return Array(self.observers.values)
+        }
+        observers.forEach { $0(stage) }
+    }
+
+    func observe(_ id: UUID, _ observer: @escaping Observer) {
+        let current = lock.withLock {
+            observers[id] = observer
+            return stage
+        }
+        current.map(observer)
+    }
+
+    func remove(_ id: UUID) { _ = lock.withLock { observers.removeValue(forKey: id) } }
 }
 
 /// Counts provider requests that outlive their page; each is released when it finishes.

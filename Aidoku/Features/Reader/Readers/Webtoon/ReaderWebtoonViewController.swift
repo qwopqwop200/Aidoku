@@ -547,7 +547,8 @@ extension ReaderWebtoonViewController: UIContextMenuInteractionDelegate {
             }
 
             let saveTranslatedAction = ReaderTranslationImageExporter.saveAction(page: node.translationPage, presenter: self)
-            return UIMenu(title: "", children: [shareAction, saveToPhotosAction, saveTranslatedAction, reloadAction])
+            return UIMenu(title: "", children: [shareAction, saveToPhotosAction, saveTranslatedAction, reloadAction]
+                + ReaderTranslationPageFlag.actions(page: node.translationPage, presenter: self))
         })
     }
 

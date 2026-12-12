@@ -9,6 +9,7 @@ final class ReaderTranslationPage {
         NotificationCenter.default.post(name: sourceImageReady, object: nil)
     }
     static let imageChanged = Notification.Name("Reader.translation.imageChanged")
+    static let stageChanged = Notification.Name("Reader.translation.stageChanged")
     weak var imageView: UIImageView?
     var sourcePage: Page? {
         didSet {
@@ -23,7 +24,15 @@ final class ReaderTranslationPage {
     private var diagnosticContext: ReaderTranslationDiagnostics.Context?
     private var generation = UUID()
     private var cachedOverlay: ReaderTranslationCachedPageView?
-    private var pipelineTask: Task<Void, Never>?
+    private var pipelineTask: Task<Void, Never>? {
+        didSet { if pipelineTask == nil { waitingStage = nil } }
+    }
+    /// Where this page's own translation is while the reader waits for it (nil once presented, failed or left).
+    private(set) var waitingStage: PipelinePageStage? {
+        didSet { if waitingStage != oldValue { NotificationCenter.default.post(name: Self.stageChanged, object: self) } }
+    }
+    /// "Retranslate this page": the next run reads no cache.
+    private var refreshRequested = false
     private var pipelineIdentity: String?
     private weak var pipelineSource: UIImage?
     private var pipelineFailed = false
@@ -58,6 +67,9 @@ final class ReaderTranslationPage {
         }
     }
 
+    /// The pipeline cache key of the presented translation.
+    var presentedKey: String? { isPresentingPipeline ? pipelineIdentity : nil }
+
     /// Only a presented pipeline page bitmap can be saved.
     var translatedImage: UIImage? { isPresentingPipeline ? cachedOverlay?.snapshotImage : nil }
 
@@ -88,7 +100,8 @@ extension ReaderTranslationPage {
             return
         }
         begin(key: key, source: image)
-        let issued = generation
+        let issued = generation, refresh = refreshRequested
+        refreshRequested = false
         let visibleStart = ProcessInfo.processInfo.systemUptime
         pipelineTask = Task { [weak self] in
             do {
@@ -99,9 +112,11 @@ extension ReaderTranslationPage {
                 guard let pixels else { throw NativeCoreMLDetectorError.imageConversionFailed }
                 // A tall page shows each band as it finishes; a partial page is never "presented" (it is redone if left).
                 let output = try await ReaderTranslationPipelineService.shared.translatePage(
-                    pixels, cacheKey: key, persists: persistsCache, settings: settings, priority: .foreground,
+                    pixels, cacheKey: key, persists: persistsCache, settings: settings, priority: .foreground, refresh: refresh,
                     partial: { [weak self] partial in
                         await self?.displayPartial(partial, issued: issued, key: key, source: image, settings: settings)
+                    }, stage: { [weak self] stage in
+                        Task { @MainActor in self?.advance(to: stage, issued: issued) }
                     })
                 try Task.checkCancellation()
                 guard let self, generation == issued, pipelineIdentity == key, self.imageView?.image === image else { return }
@@ -122,11 +137,21 @@ extension ReaderTranslationPage {
             } catch {
                 guard let self, generation == issued, pipelineIdentity == key else { return }
                 pipelineTask = nil
-                guard !(error is CancellationError) else { pipelineIdentity = nil; return }
+                guard !(error is CancellationError) else {
+                    pipelineIdentity = nil
+                    if refresh { refreshRequested = true }
+                    return
+                }
                 pipelineFailed = true
                 onFailure(error)
             }
         }
+    }
+
+    /// Stages only move forward: a tall page shows its furthest band.
+    private func advance(to stage: PipelinePageStage, issued: UUID) {
+        guard generation == issued, pipelineTask != nil, !isPresentingPipeline else { return }
+        waitingStage = max(waitingStage ?? stage, stage)
     }
 
     private func displayPartial(_ partial: CGImage, issued: UUID, key: String, source: UIImage, settings: ReaderTranslationSettings) {
@@ -149,6 +174,15 @@ extension ReaderTranslationPage {
         reset()
         pipelineIdentity = nil
         pipelineFailed = false
+    }
+
+    /// Drops this page's translation and runs it again without the memory or disk cache; the coordinator
+    /// starts it on the next sync.
+    func retranslate() {
+        guard sourcePage != nil, imageView?.image != nil else { return }
+        hidePipeline()
+        refreshRequested = true
+        NotificationCenter.default.post(name: Self.imageChanged, object: nil)
     }
 
     func retryPipeline() {

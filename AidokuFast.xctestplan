@@ -43,6 +43,7 @@
           { "name" : "ReaderPageIdentityTests" },
           { "name" : "ReaderTranslationLanguageFilterTests" },
           { "name" : "ReaderTranslationLookaheadPaceTests" },
+          { "name" : "ReaderTranslationStatusTests" },
           { "name" : "ReaderTranslationPageIdentityTests" },
           { "name" : "ReaderTranslationPanelOrderTests" },
           { "name" : "ReaderTranslationProviderTests" },

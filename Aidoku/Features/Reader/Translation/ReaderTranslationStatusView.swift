@@ -1,0 +1,109 @@
+import UIKit
+
+/// When the reader's waiting pill shows: once a visible page has waited `delay` for its translation, so cached
+/// and fast pages never flash it. Stage changes while waiting keep the clock; a new wait restarts it.
+struct ReaderTranslationStatusSchedule: Equatable {
+    static let delay: TimeInterval = 0.5
+    private(set) var stage: PipelinePageStage?
+    private(set) var waitingSince: TimeInterval?
+
+    mutating func update(_ stage: PipelinePageStage?, now: TimeInterval) {
+        self.stage = stage
+        if stage == nil {
+            waitingSince = nil
+        } else if waitingSince == nil {
+            waitingSince = now
+        }
+    }
+
+    func isShown(at now: TimeInterval) -> Bool {
+        guard stage != nil, let waitingSince else { return false }
+        return now - waitingSince >= Self.delay
+    }
+
+    /// When a still-waiting pill appears.
+    var appearsAt: TimeInterval? { stage == nil ? nil : waitingSince.map { $0 + Self.delay } }
+}
+
+/// The reader's pill while the visible page waits for its translation: a spinner and the current stage. It
+/// never takes touches.
+@MainActor
+final class ReaderTranslationStatusView: UIView {
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let label = UILabel()
+    private var schedule = ReaderTranslationStatusSchedule()
+    private var appearTask: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isHidden = true
+        accessibilityIdentifier = "reader.translation.status"
+        isAccessibilityElement = true
+        accessibilityTraits = .updatesFrequently
+        backgroundColor = UIColor.black.withAlphaComponent(0.7)
+        layer.cornerCurve = .continuous
+        spinner.color = .white
+        label.textColor = .white
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.adjustsFontForContentSizeCategory = true
+        let stack = UIStackView(arrangedSubviews: [spinner, label])
+        stack.spacing = 8
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+    }
+
+    static func text(_ stage: PipelinePageStage) -> String {
+        switch stage {
+        case .recognizing: NSLocalizedString("TRANSLATION_STATUS_RECOGNIZING")
+        case .translating: NSLocalizedString("TRANSLATION_STATUS_TRANSLATING")
+        case .painting: NSLocalizedString("TRANSLATION_STATUS_PAINTING")
+        }
+    }
+
+    func update(_ stage: PipelinePageStage?) {
+        let now = ProcessInfo.processInfo.systemUptime
+        schedule.update(stage, now: now)
+        appearTask?.cancel()
+        appearTask = nil
+        if let stage {
+            label.text = Self.text(stage)
+            accessibilityLabel = label.text
+        }
+        guard !schedule.isShown(at: now) else { return present(true) }
+        present(false)
+        guard let appearsAt = schedule.appearsAt else { return }
+        appearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, appearsAt - now) * 1_000_000_000))
+            // Any update cancels this task: the page is still waiting.
+            guard let self, !Task.isCancelled else { return }
+            present(schedule.stage != nil)
+        }
+    }
+
+    private func present(_ shown: Bool) {
+        guard shown == isHidden else { return }
+        isHidden = !shown
+        if shown {
+            superview?.bringSubviewToFront(self)
+            spinner.startAnimating()
+        } else {
+            spinner.stopAnimating()
+        }
+    }
+}
