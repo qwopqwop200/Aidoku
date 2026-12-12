@@ -118,6 +118,48 @@ struct ReaderPipelineTests {
         #expect(ReaderTranslationPagePatches.decode(row.prefix(row.count - 10), source: source) == nil)
     }
 
+    @Test func storedPageDrawsOnlyTheErasedTilesOfAPatch() throws {
+        let width = 320, height = 448
+        // An L: two arms in one 8-connected box, with untouched tiles in the box's corner.
+        let arms = [CGRect(x: 96, y: 192, width: 16, height: 64), CGRect(x: 96, y: 240, width: 64, height: 16)]
+        let source = try pageRaster(width: width, height: height).image()
+        var restored = pageRaster(width: width, height: height)
+        var removal = [UInt8](repeating: 0, count: width * height)
+        for arm in arms {
+            for y in Int(arm.minY)..<Int(arm.maxY) {
+                for x in Int(arm.minX)..<Int(arm.maxX) {
+                    removal[y * width + x] = 1
+                    for channel in 0..<3 { restored.rgba[(y * width + x) * 4 + channel] = 250 }
+                }
+            }
+        }
+        let regions = PipelineBackgroundPatch.regions(removal: removal, width: width, height: height)
+        #expect(regions == [CGRect(x: 96, y: 192, width: 64, height: 64)])
+        let tiles = regions.map { PipelineBackgroundPatch.tiles($0, removal: removal, width: width) }
+        #expect(tiles.first??.filter { $0 }.count == 7)
+        let background = PipelineBackgroundPatch.capture(regions, from: restored.rgba, width: width, tiles: tiles)
+        let untiled = PipelineBackgroundPatch.capture(regions, from: restored.rgba, width: width)
+        let row = try #require(ReaderTranslationPagePatches.encode(try restored.image(), background: background, blocks: [], placed: []))
+        let whole = try #require(ReaderTranslationPagePatches.encode(try restored.image(), background: untiled, blocks: [], placed: []))
+        #expect(row.count < whole.count)
+        let rebuilt = try PipelinePageRaster(try #require(ReaderTranslationPagePatches.decode(row, source: source)))
+        let original = pageRaster(width: width, height: height)
+        var worst = 0
+        for y in 0..<height {
+            for x in 0..<width {
+                let index = (y * width + x) * 4
+                if arms.contains(where: { $0.contains(CGPoint(x: x, y: y)) }) {
+                    worst = max(worst, abs(Int(rebuilt.rgba[index]) - 250))
+                } else if rebuilt.rgba[index] != original.rgba[index] {
+                    Issue.record("pixel outside the erased tiles changed at \(x),\(y)")
+                    return
+                }
+            }
+        }
+        #expect(worst < 24)
+        #expect(ReaderTranslationPagePatches.decode(row.prefix(row.count - 1), source: source) == nil)
+    }
+
     @Test func storedPageRepaintsItsTextWhenRebuilt() throws {
         let width = 320, height = 160
         let white = PipelinePageRaster(width: width, height: height, rgba: [UInt8](repeating: 255, count: width * height * 4))

@@ -98,8 +98,9 @@ enum TranslationPipeline {
         var restored: PipelineRasterHandoff?
         /// The restored page when no shared raster was decoded.
         var background: CGImage?
-        /// The page regions S7 writes, when the result keeps their restored pixels.
+        /// The page regions S7 writes, when the result keeps their restored pixels, and their removed tiles.
         var regions: [CGRect]?
+        var regionTiles: [[Bool]?]?
         /// The source pixels S7 overwrote in `restored` (speculation only): a miss gets the page back from them.
         var source: [PipelineBackgroundPatch]?
         /// The S6 mask and its paint set, kept for a checkpoint.
@@ -355,7 +356,9 @@ enum TranslationPipeline {
         var background: [PipelineBackgroundPatch]?
         var paints: [PipelinePaintRecord]?
         if var pixels = erased?.restored?.take()?.rgba {
-            background = erased?.regions.map { PipelineBackgroundPatch.capture($0, from: pixels, width: page.width) }
+            background = erased?.regions.map {
+                PipelineBackgroundPatch.capture($0, from: pixels, width: page.width, tiles: erased?.regionTiles)
+            }
             if let checkpoints = hooks.checkpoints, let erased, let removal = erased.removal {
                 let regions = erased.regions ?? PipelineBackgroundPatch.regions(removal: removal, width: page.width, height: page.height)
                 checkpoints.record(erase: .init(paintable: erased.paintable, removal: removal,
@@ -506,7 +509,10 @@ enum TranslationPipeline {
         if checkpoints != nil { erased.removal = removal }
         let regions = capturesBackground || keepsSource
             ? PipelineBackgroundPatch.regions(removal: removal, width: page.width, height: page.height) : nil
-        if capturesBackground { erased.regions = regions }
+        if capturesBackground {
+            erased.regions = regions
+            erased.regionTiles = regions?.map { PipelineBackgroundPatch.tiles($0, removal: removal, width: page.width) }
+        }
         if keepsSource, let regions, let current = raster?.current {
             erased.source = PipelineBackgroundPatch.capture(regions, from: current.rgba, width: page.width)
         }

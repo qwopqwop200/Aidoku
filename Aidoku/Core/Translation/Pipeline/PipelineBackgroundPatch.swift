@@ -8,6 +8,27 @@ struct PipelineBackgroundPatch: Sendable {
     var rect: CGRect
     /// Canonical page bytes (`PipelinePageRaster` layout) of `rect`.
     var rgba: [UInt8]
+    /// The rect's 16 px tiles (row-major) that hold a removed pixel; nil when all do. Only those tiles differ
+    /// from the source, so a stored patch keeps just them.
+    var tiles: [Bool]? = nil
+
+    /// Tiles of `rect` (16 px aligned, as `regions` returns) that hold a removed pixel; nil when every tile does.
+    static func tiles(_ rect: CGRect, removal: [UInt8], width: Int) -> [Bool]? {
+        let x0 = Int(rect.minX), y0 = Int(rect.minY), w = Int(rect.width), h = Int(rect.height)
+        let columns = (w + tile - 1) / tile, rows = (h + tile - 1) / tile
+        guard removal.count >= (y0 + h) * width, x0 + w <= width else { return nil }
+        var marked = [Bool](repeating: false, count: columns * rows)
+        removal.withUnsafeBufferPointer { mask in
+            for y in 0..<h {
+                let line = (y0 + y) * width + x0, row = (y / tile) * columns
+                for column in 0..<columns where !marked[row + column] {
+                    let start = column * tile
+                    for x in start..<min(w, start + tile) where mask[line + x] != 0 { marked[row + column] = true; break }
+                }
+            }
+        }
+        return marked.allSatisfy { $0 } ? nil : marked
+    }
 
     /// Region grid cell: one JPEG MCU, so a stored patch edge never splits a block.
     private static let tile = 16
@@ -85,8 +106,9 @@ struct PipelineBackgroundPatch: Sendable {
     }
 
     /// Copies `regions` out of canonical page bytes.
-    static func capture(_ regions: [CGRect], from pixels: [UInt8], width: Int) -> [PipelineBackgroundPatch] {
-        regions.map { rect in
+    static func capture(_ regions: [CGRect], from pixels: [UInt8], width: Int,
+                        tiles: [[Bool]?]? = nil) -> [PipelineBackgroundPatch] {
+        regions.enumerated().map { index, rect in
             let x = Int(rect.minX), y = Int(rect.minY), w = Int(rect.width), h = Int(rect.height)
             var rgba = [UInt8](repeating: 0, count: w * h * 4)
             pixels.withUnsafeBytes { page in
@@ -96,7 +118,7 @@ struct PipelineBackgroundPatch: Sendable {
                     }
                 }
             }
-            return PipelineBackgroundPatch(rect: rect, rgba: rgba)
+            return PipelineBackgroundPatch(rect: rect, rgba: rgba, tiles: tiles.flatMap { index < $0.count ? $0[index] : nil })
         }
     }
 }
