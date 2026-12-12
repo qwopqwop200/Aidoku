@@ -195,7 +195,11 @@ enum PipelineLayout {
             let inset = strokeWidth(for: block, fontPixels: item.fontPixels)
             let fit = horizontalFit(text, size: item.fontPixels, width: max(1, item.frame.width - 2 * inset) / widthSlack)
             // A split moved later can run a line past the frame: such a wrap is dropped, not squeezed.
-            guard fit.lines != item.lines, fit.lines.count <= item.lines.count, bad(fit.lines) <= bad(item.lines),
+            // Same text, so (lines - 1) - (spaces lost at line ends) counts the words split; it may not grow (0121:
+            // "채취하도록 / 하자" had no lone letter and must not become "채취하 / 도록 하자").
+            func inside(_ lines: [String]) -> Int { lines.reduce(0) { $0 + $1.trimmingCharacters(in: .whitespaces).filter { $0 == " " }.count } }
+            let moreSplits = (fit.lines.count - item.lines.count) + (inside(fit.lines) - inside(item.lines)) > 0
+            guard !moreSplits, fit.lines.count <= item.lines.count, bad(fit.lines) < bad(item.lines),
                   fit.extent.width <= item.frame.width - 2 * inset + 0.5,
                   fit.extent.height <= item.frame.height - 2 * inset + 0.5 else { return item }
             var output = item
