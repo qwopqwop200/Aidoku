@@ -1436,10 +1436,7 @@ struct PipelineOutlineWidthModel: Decodable, Sendable {
         return grid[best]
     }
 
-    static let shared: PipelineOutlineWidthModel? = {
-        PipelineStyleParameters.resourceURLs("PipelineOutlineWidth", "json").lazy.compactMap { try? Data(contentsOf: $0) }
-            .compactMap { try? JSONDecoder().decode(PipelineOutlineWidthModel.self, from: $0) }.first
-    }()
+    static let shared: PipelineOutlineWidthModel? = PipelineResource.decoded("PipelineOutlineWidth")
 }
 
 /// S8 fill peak ranker (Resources/Translation/PipelineFillPeaks.json, LambdaRank fit on TRAIN pages): scores each fill
@@ -1451,11 +1448,7 @@ struct PipelineFillPeakRanker: Decodable, Sendable {
 
     func score(_ x: [Double]) -> Double { PipelineOutlineWidthModel.sum(trees, x) }
 
-    static let shared: PipelineFillPeakRanker? = {
-        PipelineStyleParameters.resourceURLs("PipelineFillPeaks", "json").lazy.compactMap { try? Data(contentsOf: $0) }
-            .compactMap { try? JSONDecoder().decode(PipelineFillPeakRanker.self, from: $0) }
-            .first { $0.features == featureCount }
-    }()
+    static let shared: PipelineFillPeakRanker? = PipelineResource.decoded("PipelineFillPeaks") { $0.features == featureCount }
 
     /// 16 `peakFeatures` + 10 `axisFeatures`.
     static let featureCount = 26

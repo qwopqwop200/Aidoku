@@ -23,11 +23,7 @@ enum PipelineFontCorrection {
         let cellOffset: Double
     }
 
-    static let model: Model? = {
-        PipelineStyleParameters.resourceURLs("PipelineFontSize", "json").lazy.compactMap { try? Data(contentsOf: $0) }
-            .compactMap { try? JSONDecoder().decode(Model.self, from: $0) }
-            .first { $0.cellWeights.count == 12 }
-    }()
+    static let model: Model? = PipelineResource.decoded("PipelineFontSize") { $0.cellWeights.count == 12 }
 
     static var level: Double { PipelineTuning.current.fontLevel }
     static var bias: Double { model?.bias ?? 0 }

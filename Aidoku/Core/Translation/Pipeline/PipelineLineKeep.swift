@@ -82,10 +82,8 @@ struct PipelineLineKeep: Decodable, Sendable {
         let width = Double(pageSize.width), height = Double(pageSize.height), side = max(width, height)
         let boxes = lines.map { Box($0.bounds) }
         let thickness = zip(lines, boxes).map { $0.vertical ? $1.x1 - $1.x0 : $1.y1 - $1.y0 }
-        let confident = zip(lines, thickness).filter { Double($0.0.confidence) >= 0.6 }.map { $0.1 }.sorted()
-        let pageThickness = confident.isEmpty ? 1
-            : confident.count % 2 == 1 ? confident[confident.count / 2]
-            : (confident[confident.count / 2 - 1] + confident[confident.count / 2]) / 2
+        let confident = zip(lines, thickness).filter { Double($0.0.confidence) >= 0.6 }.map { $0.1 }
+        let pageThickness = confident.isEmpty ? 1 : PipelineRemovalMask.median(confident)
         let regions = [PipelineLayoutKind.text, .balloon, .sfx, .frame].map { kind in
             layout.filter { $0.kind == kind }.map { (Box($0.bounds), Double($0.score)) }
         }
