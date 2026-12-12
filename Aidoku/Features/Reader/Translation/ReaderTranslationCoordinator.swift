@@ -588,7 +588,6 @@ extension ReaderTranslationCoordinator {
     }
 
     /// Cancels look-ahead outside `targets`; visible pages join (and promote) any look-ahead already running for them.
-    @available(iOS 18.0, *)
     private func retainPipelineLookahead(_ targets: [Page], owner: ReaderViewController, settings: ReaderTranslationSettings) {
         func key(_ page: Page) -> String {
             ReaderTranslationPipelineService.cacheKey(page: page.translationCacheKey, crop: ReaderTranslationSplitGeometry.unit, settings: settings)

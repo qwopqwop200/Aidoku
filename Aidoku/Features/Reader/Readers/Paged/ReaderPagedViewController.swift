@@ -514,19 +514,6 @@ extension ReaderPagedViewController {
         }
     }
 
-    private func visiblePageControllers(in controllers: [UIViewController]? = nil) -> [ReaderPageViewController] {
-        guard let currentVCs = controllers ?? pageViewController.viewControllers else { return [] }
-        return currentVCs.flatMap { controller -> [ReaderPageViewController] in
-            if let pageVC = controller as? ReaderPageViewController {
-                return [pageVC]
-            }
-            if let doublePageVC = controller as? ReaderDoublePageViewController {
-                return [doublePageVC.firstPageController, doublePageVC.secondPageController]
-            }
-            return []
-        }
-    }
-
     private func beginTransition(to incoming: [UIViewController]) {
         isTransitioning = true
         let participants = visiblePageControllers() + visiblePageControllers(in: incoming)
@@ -1363,6 +1350,19 @@ extension ReaderPagedViewController: @MainActor ReaderDictionaryReader {
         return nil
     }
 
+    private func visiblePageControllers(in controllers: [UIViewController]? = nil) -> [ReaderPageViewController] {
+        guard let currentVCs = controllers ?? pageViewController.viewControllers else { return [] }
+        return currentVCs.flatMap { controller -> [ReaderPageViewController] in
+            if let pageVC = controller as? ReaderPageViewController {
+                return [pageVC]
+            }
+            if let doublePageVC = controller as? ReaderDoublePageViewController {
+                return [doublePageVC.firstPageController, doublePageVC.secondPageController]
+            }
+            return []
+        }
+    }
+
     func setDictionaryOverlayTapHandler(_ handler: ((String, String, CGRect, [CGRect]) -> Void)?) {
         dictionaryOverlayTapHandler = handler
         for (_, controller) in pageViewControllers.materialized {
@@ -1662,8 +1662,7 @@ extension ReaderPagedViewController {
     }
 
     func translationPages() -> [ReaderTranslationPage] {
-        guard #available(iOS 18.0, *) else { return [] }
-        return visiblePageControllers().compactMap { $0.pageView?.translationPage }
+        visiblePageControllers().compactMap { $0.pageView?.translationPage }
     }
 }
 

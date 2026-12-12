@@ -884,6 +884,7 @@ extension ReaderWebtoonViewController {
         await collectionNode.performBatch(animated: false) {
             collectionNode.insertSections(IndexSet(integer: pages.count - 1))
         }
+
         guard issued == chapterGeneration else {
             CATransaction.commit()
             return

@@ -169,7 +169,6 @@ extension ReaderTranslationPage {
 
     /// Attaches a page finished by look-ahead to every live view showing its source.
     static func presentFinished(_ output: CGImage, key: String, settings: ReaderTranslationSettings) {
-        guard #available(iOS 18.0, *) else { return }
         finishedGeneration &+= 1
         for page in live.allObjects {
             // A page with its own pipeline task joins the same computation and presents it itself.
