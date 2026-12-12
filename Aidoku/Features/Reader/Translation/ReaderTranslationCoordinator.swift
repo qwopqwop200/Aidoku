@@ -13,6 +13,7 @@ extension ReaderViewController {
     var translationPreviewPages: [ReaderTranslationPage] { reader?.translationPreviewPages() ?? [] }
     var translationChapterKey: String { chapter.key }
     var translationGlossaryKey: String? { isTemporaryImageSession ? nil : TranslationGlossaryStore.key(manga.identifier) }
+    var translationWorkLanguage: String? { chapter.language ?? source?.languages.first }
     func translationWidePageLayout(for page: Page?) -> ReaderTranslationWidePageLayout {
         (reader as? ReaderPagedViewController)?.translationWidePageLayout(for: page) ?? .whole
     }
@@ -244,7 +245,7 @@ final class ReaderTranslationCoordinator {
     func install() {
         guard #available(iOS 18.0, *), let owner else { return }
         // Start the model load at viewDidLoad, not after the push transition (viewDidAppear).
-        if ReaderTranslationSettings().shouldProcessReaderPages {
+        if pageSettings().shouldProcessReaderPages {
             Task(priority: .userInitiated) { await ReaderTranslationPipelineService.shared.prewarm() }
         }
         button.accessibilityLabel = NSLocalizedString("TRANSLATION_TITLE")
@@ -328,19 +329,21 @@ final class ReaderTranslationCoordinator {
         button.accessibilityValue = NSLocalizedString(enabled ? "TRANSLATION_STATE_ON" : "TRANSLATION_STATE_OFF")
     }
 
-    /// Settings for reader pages: the saved preferences plus this reader's direction.
+    /// Settings for reader pages: the saved preferences plus this reader's direction; a work already in the target
+    /// language translates no pages (no button, no look-ahead).
     private func pageSettings() -> ReaderTranslationSettings {
         var settings = ReaderTranslationSettings()
         if let owner {
             settings.readingDirection = owner.translationReadingDirection
             settings.glossaryKey = owner.translationGlossaryKey
+            if !settings.translatesWork(language: owner.translationWorkLanguage) { settings.translatePages = false }
         }
         return settings
     }
 
     func visiblePagesDidChange() {
         guard isVisible, let owner else { return }
-        let settings = ReaderTranslationSettings()
+        let settings = pageSettings()
         applyButtonState(enabled: settings.automaticallyTranslate)
         if #available(iOS 16.0, *) { button.isHidden = !settings.translatePages }
         updateMetadataActivity(active: settings.shouldProcessReaderPages)

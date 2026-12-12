@@ -240,19 +240,29 @@ extension DownloadTask {
         let file: (staging: URL, destination: URL)?
     }
 
+    /// The reader's page settings for a translated download: its direction and series glossary. Nil for a work
+    /// already in the target language, whose pages are stored untranslated.
+    @MainActor static func translationSettings(
+        for download: Download, sourceLanguage: String?, defaults: UserDefaults = .standard
+    ) -> ReaderTranslationSettings? {
+        var settings = ReaderTranslationSettings(defaults: defaults)
+        guard settings.translatesWork(language: download.chapter.language ?? sourceLanguage) else { return nil }
+        settings.readingDirection = switch download.manga.viewer {
+        case .leftToRight: .leftToRight
+        case .vertical, .webtoon: .topToBottom
+        case .rightToLeft, .unknown: .rightToLeft
+        }
+        settings.glossaryKey = TranslationGlossaryStore.key(download.mangaIdentifier)
+        return settings
+    }
+
     // perform download
     private func download(from source: AidokuRunner.Source) async -> Bool {
         guard running && !downloads.isEmpty else { return false }
 
         let download = downloads[0]
         let translationSettings = download.translatesImages == true ? await MainActor.run {
-            var settings = ReaderTranslationSettings()
-            settings.readingDirection = switch download.manga.viewer {
-            case .leftToRight: .leftToRight
-            case .vertical, .webtoon: .topToBottom
-            case .rightToLeft, .unknown: .rightToLeft
-            }
-            return settings
+            Self.translationSettings(for: download, sourceLanguage: source.languages.first)
         } : nil
         guard !Task.isCancelled, running, downloads.first == download else { return false }
         currentPage = 0

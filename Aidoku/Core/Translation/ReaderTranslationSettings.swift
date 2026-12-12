@@ -65,6 +65,19 @@ struct ReaderTranslationSettings: Equatable, Sendable {
     var showsTranslation = true
     var automaticallyTranslate: Bool { translatePages && showsTranslation }
     var shouldProcessReaderPages: Bool { translatePages }
+
+    /// Whether a work in `language` (the chapter's, else the source's; BCP 47) needs translating: false only when
+    /// its language and likely script match the target (ko-KR for ko; zh-Hant is not zh). Unknown languages translate.
+    func translatesWork(language: String?) -> Bool {
+        guard let language, !language.isEmpty else { return true }
+        func subtags(_ code: String) -> (language: String?, script: String?) {
+            let likely = Locale.Language(identifier: Locale.Language(identifier: code).maximalIdentifier)
+            return (likely.languageCode?.identifier, likely.script?.identifier)
+        }
+        let work = subtags(language), target = subtags(targetLanguage)
+        guard let code = work.language, code == target.language else { return true }
+        return work.script != nil && target.script != nil && work.script != target.script
+    }
     // Internal; metadata translation overrides these in TitleTranslation.
     var includePageImage = true
     var filterBackgroundWithLLM = true

@@ -462,7 +462,7 @@ extension MangaView {
             }
         }
 
-        if hasDownloadButton, #available(iOS 18.0, *) {
+        if hasDownloadButton, #available(iOS 18.0, *), translatesAny([chapter]) {
             Button {
                 startDownload([chapter], translatesImages: true)
             } label: {
@@ -759,7 +759,8 @@ extension MangaView {
         } else {
             Menu {
                 Button(NSLocalizedString("DOWNLOAD")) { downloadSelectedChapters() }
-                if #available(iOS 18.0, *) {
+                if #available(iOS 18.0, *),
+                   translatesAny((viewModel.manga.chapters ?? viewModel.chapters).filter { selectedChapters.contains($0.key) }) {
                     Button {
                         downloadSelectedChapters(translatesImages: true)
                     } label: {
@@ -781,6 +782,12 @@ extension MangaView {
         withAnimation {
             editMode = .inactive
         }
+    }
+
+    /// Chapters already in the target language are not offered a translated download.
+    private func translatesAny(_ chapters: [AidokuRunner.Chapter]) -> Bool {
+        let settings = ReaderTranslationSettings()
+        return chapters.contains { settings.translatesWork(language: $0.language ?? viewModel.source?.languages.first) }
     }
 
     private func startDownload(_ chapters: [AidokuRunner.Chapter], translatesImages: Bool) {
