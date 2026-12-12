@@ -187,7 +187,8 @@ final class PipelineModels: @unchecked Sendable {
                 timings.record("detector", since: detectorStart)
             }
         }()
-        // S7 runs after S1-S6 (and, in the reader, beside the provider call): its load does not gate the set.
+        // S7 runs after S1-S6 (and, in the reader, beside the provider call): its load does not gate the set,
+        // and starts once the set's own loads are done so its compile does not compete with them.
         let inpainters = RetryingLoad<PipelineInstancePool<PipelineAOTModel>> {
             let start = DispatchTime.now().uptimeNanoseconds
             defer { timings.record("inpainter", since: start) }
@@ -230,6 +231,7 @@ final class PipelineModels: @unchecked Sendable {
                 lock.withLock { removalMask = result }
             }
         }
+        inpainters.start()
         do {
             return try PipelineModels(detectors: detectors, recognition: recognition!.get(), layout: layout!.get(),
                                       inpainters: inpainters, removalMask: removalMask!.get(),
@@ -262,17 +264,16 @@ final class PipelineModels: @unchecked Sendable {
         if let warmUpError { throw warmUpError }
     }
 
-    /// One blocking load at a time, on a global queue (off the cooperative pool), started at once; a
-    /// failed load is retried by the next caller.
+    /// One blocking load at a time, on a global queue (off the cooperative pool), started by `start()` or
+    /// the first `value()`; a failed load is retried by the next caller.
     private final class RetryingLoad<Value: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
         private let body: @Sendable () throws -> Value
-        private var task: Task<Value, Error>
+        private var task: Task<Value, Error>?
 
-        init(_ body: @escaping @Sendable () throws -> Value) {
-            self.body = body
-            task = Self.start(body)
-        }
+        init(_ body: @escaping @Sendable () throws -> Value) { self.body = body }
+
+        func start() { lock.withLock { if task == nil { task = Self.start(body) } } }
 
         private static func start(_ body: @escaping @Sendable () throws -> Value) -> Task<Value, Error> {
             Task {
@@ -283,7 +284,10 @@ final class PipelineModels: @unchecked Sendable {
         }
 
         func value() async throws -> Value {
-            let current = lock.withLock { task }
+            let current = lock.withLock {
+                if task == nil { task = Self.start(body) }
+                return task!
+            }
             do {
                 return try await current.value
             } catch {

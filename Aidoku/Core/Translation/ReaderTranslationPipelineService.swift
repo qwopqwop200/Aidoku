@@ -114,9 +114,20 @@ actor ReaderTranslationPipelineService {
         let generation = modelGeneration
         let loader = loadModels
         let task = Task.detached(priority: .userInitiated) {
+            let started = ProcessInfo.processInfo.systemUptime
             let loaded = try loader()
             // Cold first predictions (about 0.3 s per instance) here, before any page can share the set.
             try? await loaded.warmUp()
+            ReaderTranslationDiagnostics.record("pipeline_models_ready",
+                elapsedMilliseconds: (ProcessInfo.processInfo.systemUptime - started) * 1000)
+            for (name, ms) in loaded.loadMilliseconds {
+                ReaderTranslationDiagnostics.record("pipeline_model_load_" + name, elapsedMilliseconds: ms)
+            }
+            Task.detached(priority: .utility) {
+                _ = try? await loaded.inpainters()
+                ReaderTranslationDiagnostics.record("pipeline_model_load_inpainter_ready",
+                    elapsedMilliseconds: (ProcessInfo.processInfo.systemUptime - started) * 1000)
+            }
             return loaded
         }
         loading = task
