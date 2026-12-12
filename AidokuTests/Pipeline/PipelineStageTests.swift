@@ -637,6 +637,8 @@ struct PipelineStageTests {
     @Test func displayTextDropsProviderLineMarkup() {
         #expect(PipelineLayout.displayText("안 돼...っ<br>더 이상은") == "안 돼... 더 이상은")
         #expect(PipelineLayout.displayText("저 유두…!|탱글탱글해서") == "저 유두…! 탱글탱글해서")
+        #expect(PipelineLayout.displayText("마이히메 씨는 준비 운동 종료…っと") == "마이히메 씨는 준비 운동 종료…")
+        #expect(PipelineLayout.displayText("싫어…っ 「すごい」라니") == "싫어… 「すごい」라니")
         #expect(PipelineLayout.displayText("알고 있다니까!\u{200B}\u{200B} 그보다") == "알고 있다니까! 그보다")
         #expect(PipelineLayout.displayText("두근  두근\n  둘째 줄") == "두근 두근\n둘째 줄")
         #expect(PipelineLayout.displayText("검사 중에/숨기고\u{2800}있잖아") == "검사 중에 숨기고 있잖아")

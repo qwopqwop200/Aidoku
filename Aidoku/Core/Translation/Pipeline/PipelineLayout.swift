@@ -2803,9 +2803,12 @@ enum PipelineLayout {
             if has(0x2F, result) {
                 result = result.replacingOccurrences(of: "(?<![A-Za-z0-9] ?)/(?! ?[A-Za-z0-9])", with: " ", options: .regularExpression)
             }
-            let kana = result.unicodeScalars.filter { (0x3040...0x30FF).contains($0.value) }
-            if !kana.isEmpty, kana.allSatisfy({ $0 == "っ" || $0 == "ッ" }) {
-                result = result.replacingOccurrences(of: "[っッ]", with: "", options: .regularExpression)
+            // A source sound mark left in a Korean reply ("못 참겠어…っ", "종료…っと", "아…ぇ"): a kana run that opens
+            // on a small kana with at most one more kana is dropped; longer kana (a quoted term) stays.
+            if result.unicodeScalars.contains(where: { (0x3040...0x30FF).contains($0.value) }) {
+                result = result.replacingOccurrences(
+                    of: "(?<![\\u3040-\\u30FF])[ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ]+[\\u3040-\\u30FF]?(?![\\u3040-\\u30FF])",
+                    with: "", options: .regularExpression)
             }
             result = koreanTypography(result)
         }
