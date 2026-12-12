@@ -2481,9 +2481,13 @@ enum PipelineLayout {
         private static func breaksBadly(_ characters: [String], at index: Int, strict: Bool) -> Bool {
             let next = characters[index].first.map { closing.contains($0) || (strict && suffixMarks.contains($0)) } ?? false
             let previous = characters[index - 1].last.map { opening.contains($0) } ?? false
-            // Nor punctuation alone, nor a single trailing syllable of a word of three or more.
+            // Nor punctuation alone, nor a lone letter at either end of a word of two or more (punctuation aside).
             let alone = characters[index...].allSatisfy { $0.allSatisfy { closing.contains($0) || ellipses.contains($0) } }
-            let lone = strict && characters.count >= 3 && characters.count - index == 1
+            let lone = strict && {
+                let letters = characters.map { !$0.allSatisfy { closing.contains($0) || opening.contains($0) || ellipses.contains($0) } }
+                let head = letters[..<index].filter { $0 }.count, total = letters.filter { $0 }.count
+                return total >= 2 && (head == 1 || total - head == 1)
+            }()
             let inside = strict && characters[index - 1].last.map { a in
                 characters[index].first.map { b in Self.joinsLatinOrNumber(a, b) } ?? false
             } ?? false
