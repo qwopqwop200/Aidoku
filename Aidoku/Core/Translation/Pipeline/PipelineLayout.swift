@@ -194,7 +194,10 @@ enum PipelineLayout {
             text.tidy = true
             let inset = strokeWidth(for: block, fontPixels: item.fontPixels)
             let fit = horizontalFit(text, size: item.fontPixels, width: max(1, item.frame.width - 2 * inset) / widthSlack)
-            guard fit.lines != item.lines, fit.lines.count <= item.lines.count, bad(fit.lines) <= bad(item.lines) else { return item }
+            // A split moved later can run a line past the frame: such a wrap is dropped, not squeezed.
+            guard fit.lines != item.lines, fit.lines.count <= item.lines.count, bad(fit.lines) <= bad(item.lines),
+                  fit.extent.width <= item.frame.width - 2 * inset + 0.5,
+                  fit.extent.height <= item.frame.height - 2 * inset + 0.5 else { return item }
             var output = item
             output.lines = fit.lines
             return output
