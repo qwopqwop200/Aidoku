@@ -63,6 +63,7 @@ enum PipelineCohort {
         return result
     }
 
+    /// numpy-style median (mean of the two middle values); 0 when empty.
     static func median(_ values: [CGFloat]) -> CGFloat {
         let sorted = values.sorted()
         guard !sorted.isEmpty else { return 0 }

@@ -227,7 +227,7 @@ extension PipelineGrouping {
               pageSize.width >= 1, pageSize.height >= 1, blocks.count > 1 else { return blocks }
         let grid = PipelineLearnedInterior.Grid(raster: raster, sx: CGFloat(raster.width) / pageSize.width,
                                                 sy: CGFloat(raster.height) / pageSize.height)
-        let median = PipelineRoleFilter.median
+        let median = PipelineCohort.median
         let candidates = blocks.indices.filter { blocks[$0].vertical && blocks[$0].role != .background && !blocks[$0].lines.isEmpty }
         let em = Dictionary(uniqueKeysWithValues: candidates.map { ($0, median(blocks[$0].lines.map(\.bounds.width))) })
         var parent = Array(blocks.indices)

@@ -106,6 +106,7 @@ enum PipelineRoleFilter {
         func speaks(_ block: PipelineBlock) -> Bool {
             block.translation != nil && (block.role == .dialogue || block.role == .narration)
         }
+        let median = PipelineCohort.median
         func thickness(_ block: PipelineBlock) -> CGFloat { median(block.lines.map { min($0.bounds.width, $0.bounds.height) }) }
         let page = median(blocks.filter(speaks).map(thickness))
         func evidence(_ kind: PipelineLayoutKind, _ bounds: CGRect) -> CGFloat { Self.evidence(kind, bounds, layout) }
@@ -127,13 +128,6 @@ enum PipelineRoleFilter {
             block.role = .background
             return block
         }
-    }
-
-    /// numpy-style median (mean of the two middle values); 0 when empty.
-    static func median(_ values: [CGFloat]) -> CGFloat {
-        let v = values.sorted()
-        guard !v.isEmpty else { return 0 }
-        return v.count % 2 == 1 ? v[v.count / 2] : (v[v.count / 2 - 1] + v[v.count / 2]) / 2
     }
 
     /// Degrees the first polygon edge lies off the nearest axis (0 for fewer than four points).
