@@ -2795,6 +2795,13 @@ enum PipelineLayout {
             default: scalar
             }
         }))
+        // A reply in a script other than Japanese (Hangul, Latin, Cyrillic, ...) drops leftover source sound marks.
+        if result.unicodeScalars.contains(where: PipelineReplyText.isKana), result.unicodeScalars.contains(where: {
+            $0.properties.isAlphabetic && !PipelineReplyText.isJapanese($0) && !PipelineReplyText.isKana($0)
+                && !(0xF900...0xFAFF).contains($0.value) && !(0x20000...0x3FFFF).contains($0.value)
+        }) {
+            result = PipelineReplyText.droppingKanaMarks(result)
+        }
         if hangul {
             if result.unicodeScalars.contains(where: { $0 == "ー" || $0 == "ｰ" }) {
                 result = result.replacingOccurrences(of: "(?<=[가-힣])[ーｰ]+", with: "~", options: .regularExpression)
@@ -2802,13 +2809,6 @@ enum PipelineLayout {
             // A slash marking a source line break ("중에/숨기고"); kept next to Latin letters or digits ("1/2").
             if has(0x2F, result) {
                 result = result.replacingOccurrences(of: "(?<![A-Za-z0-9] ?)/(?! ?[A-Za-z0-9])", with: " ", options: .regularExpression)
-            }
-            // A source sound mark left in a Korean reply ("못 참겠어…っ", "종료…っと", "아…ぇ"): a kana run that opens
-            // on a small kana with at most one more kana is dropped; longer kana (a quoted term) stays.
-            if result.unicodeScalars.contains(where: { (0x3040...0x30FF).contains($0.value) }) {
-                result = result.replacingOccurrences(
-                    of: "(?<![\\u3040-\\u30FF])[ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ]+[\\u3040-\\u30FF]?(?![\\u3040-\\u30FF])",
-                    with: "", options: .regularExpression)
             }
             result = koreanTypography(result)
         }

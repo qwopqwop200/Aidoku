@@ -107,8 +107,11 @@ enum PipelineTranslation {
                 ReaderTranslationDiagnostics.record("reply_kept_source", count: text.count)
                 return output
             }
-            output.translation = PipelineTranslationLengthCap.capped(text, sourceText: block.sourceText)
-            if output.translation != text { ReaderTranslationDiagnostics.record("reply_capped", count: text.count) }
+            // Any target but Japanese: kana sound marks are source leftovers (Han-only Chinese replies included).
+            let target = targetLanguage.lowercased()
+            let cleaned = target == "ja" || target.hasPrefix("ja-") || target.hasPrefix("ja_") ? text : PipelineReplyText.droppingKanaMarks(text)
+            output.translation = PipelineTranslationLengthCap.capped(cleaned, sourceText: block.sourceText)
+            if output.translation != cleaned { ReaderTranslationDiagnostics.record("reply_capped", count: text.count) }
             if segment.isSFX == true || segment.textRole == .sfx { output.role = .sfx }
             if segment.textRole == .narration || segment.textRole == .storyText { output.role = .narration }
             // A provider "error" (misread art, noise) keeps its source pixels like background text.
@@ -126,6 +129,15 @@ enum PipelineReplyText {
 
     /// Kana or CJK ideographs (unified and extension A).
     static func isJapanese(_ scalar: Unicode.Scalar) -> Bool { isKana(scalar) || (0x3400...0x9FFF).contains(scalar.value) }
+
+    /// Drops a source sound mark left in a reply ("못 참겠어…っ", "done…っと", "不行…っ"): a kana run that opens on a
+    /// small kana with at most one more kana, not next to other kana; longer kana (a quoted term) stays.
+    static func droppingKanaMarks(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: isKana) else { return text }
+        return text.replacingOccurrences(
+            of: "(?<![\\u3040-\\u30FF])[ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ]+[\\u3040-\\u30FF]?(?![\\u3040-\\u30FF])",
+            with: "", options: .regularExpression)
+    }
 
     static func isHangul(_ scalar: Unicode.Scalar) -> Bool {
         (0xAC00...0xD7A3).contains(scalar.value) || (0x1100...0x11FF).contains(scalar.value) || (0x3130...0x318F).contains(scalar.value)
