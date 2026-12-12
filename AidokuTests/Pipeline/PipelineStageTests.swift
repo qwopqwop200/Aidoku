@@ -622,7 +622,7 @@ struct PipelineStageTests {
     }
 
     @Test func displayTextDropsProviderLineMarkup() {
-        #expect(PipelineLayout.displayText("안 돼...っ<br>더 이상은") == "안 돼… 더 이상은")
+        #expect(PipelineLayout.displayText("안 돼...っ<br>더 이상은") == "안 돼... 더 이상은")
         #expect(PipelineLayout.displayText("저 유두…!|탱글탱글해서") == "저 유두…! 탱글탱글해서")
         #expect(PipelineLayout.displayText("알고 있다니까!\u{200B}\u{200B} 그보다") == "알고 있다니까! 그보다")
         #expect(PipelineLayout.displayText("두근  두근\n  둘째 줄") == "두근 두근\n둘째 줄")
@@ -1102,9 +1102,9 @@ struct PipelineStageTests {
         marks.sourceText = "……!"
         #expect(PipelineTranslation.apply([marks]) { _ in RemoteTranslatedSegment(id: "x", text: "……!") }[0].translation == "……!")
         #expect(PipelineLayout.displayText("아ー 좋아") == "아~ 좋아")
-        // Korean lettering: half-width marks, one ellipsis glyph per pause, no final period.
-        #expect(PipelineLayout.displayText("뭐？ 그래...") == "뭐? 그래…")
-        #expect(PipelineLayout.displayText("그건…….\n알았어。") == "그건……\n알았어.")
+        // Korean lettering: half-width marks; dot runs stay as written (the ellipsis glyph is wider).
+        #expect(PipelineLayout.displayText("뭐？ 그래...") == "뭐? 그래...")
+        #expect(PipelineLayout.displayText("그건…….\n알았어。") == "그건…….\n알았어.")
         #expect(PipelineLayout.displayText("1.5배야〜") == "1.5배야~")
     }
 
