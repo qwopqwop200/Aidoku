@@ -544,6 +544,10 @@ extension ReaderTranslationCoordinator {
                         if image != nil { lookaheadPace.pageTranslated(started: started, now: ProcessInfo.processInfo.systemUptime) }
                         if pipelineLookaheadFinished.count >= 256 { pipelineLookaheadFinished.removeAll() }
                         pipelineLookaheadFinished.insert(taskKey)
+                        // The finished page frees its slot now: refill it, instead of waiting for the next sync
+                        // (which only came first when a visible page happened to present after this task ended).
+                        pipelineLookahead[taskKey] = nil
+                        updatePipelineLookahead()
                     }
                     ReaderTranslationDiagnostics.record("pipeline_lookahead_finished", page: page.index + 1, count: crops.count,
                                                         context: trace)
