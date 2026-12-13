@@ -1,77 +1,50 @@
 import UIKit
 
-/// When the reader's waiting pill shows: once a visible page has waited `delay` for its translation, so cached
-/// and fast pages never flash it; once shown it stays at least `minimumShown`, so a page finishing just after it
-/// appears does not blink it. Stage changes while waiting keep the clock; a new wait restarts it (or, while the
-/// pill still shows, keeps it up).
-struct ReaderTranslationStatusSchedule: Equatable {
-    static let delay: TimeInterval = 1.0
-    static let minimumShown: TimeInterval = 0.4
-    private(set) var stage: PipelinePageStage?
-    private(set) var waitingSince: TimeInterval?
-    /// After the wait ended: the pill that appeared stays until then.
-    private(set) var lingersUntil: TimeInterval?
-
-    mutating func update(_ stage: PipelinePageStage?, now: TimeInterval) {
-        let shown = isShown(at: now)
-        self.stage = stage
-        if stage == nil {
-            if let waitingSince, now >= waitingSince + Self.delay {
-                let until = waitingSince + Self.delay + Self.minimumShown
-                lingersUntil = until > now ? until : nil
-            }
-            waitingSince = nil
-        } else if waitingSince == nil {
-            // A new wait while the pill still lingers keeps it up instead of hiding and re-showing it.
-            waitingSince = shown ? now - Self.delay : now
-            lingersUntil = nil
-        }
-    }
-
-    func isShown(at now: TimeInterval) -> Bool {
-        if stage == nil { return lingersUntil.map { now < $0 } ?? false }
-        guard let waitingSince else { return false }
-        return now - waitingSince >= Self.delay
-    }
-
-    /// When a still-waiting pill appears.
-    var appearsAt: TimeInterval? { stage == nil ? nil : waitingSince.map { $0 + Self.delay } }
-    /// When a pill kept up after its wait ended hides.
-    var hidesAt: TimeInterval? { stage == nil ? lingersUntil : nil }
-}
-
-/// The reader's pill while the visible page waits for its translation: a spinner and the current stage. It
-/// never takes touches.
+/// The reader's quiet progress ring, shown whenever the visible page is being translated: a small faint ring in a
+/// corner, no text. Stages fill it in order and each creeps on while it runs. It fades in, and fades out only after a
+/// short grace, so turning to a page that is still translating keeps it up (the ring just eases back) instead of
+/// blinking. One size, never takes touches; VoiceOver reads the stage.
 @MainActor
 final class ReaderTranslationStatusView: UIView {
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private let label = UILabel()
-    private var schedule = ReaderTranslationStatusSchedule()
-    private var appearTask: Task<Void, Never>?
+    /// How far a stage fills the ring when it starts, where it creeps to, and how long the creep takes.
+    private static func span(_ stage: PipelinePageStage) -> (start: CGFloat, end: CGFloat, seconds: TimeInterval) {
+        switch stage {
+        case .recognizing: (0.08, 0.3, 1.5)
+        case .translating: (0.35, 0.85, 6)
+        case .painting: (0.9, 0.97, 1)
+        }
+    }
+    static let side: CGFloat = 14
+    private static let shownAlpha: CGFloat = 0.45
+    /// How long the ring stays after the wait ends, in case the next page starts waiting.
+    private static let hideGrace: TimeInterval = 0.8
+
+    private let track = CAShapeLayer()
+    private let ring = CAShapeLayer()
+    private var shownStage: PipelinePageStage?
+    private var wantsShown = false
+    private var hideTask: Task<Void, Never>?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         isHidden = true
+        alpha = 0
         accessibilityIdentifier = "reader.translation.status"
         isAccessibilityElement = true
         accessibilityTraits = .updatesFrequently
-        backgroundColor = UIColor.black.withAlphaComponent(0.7)
-        layer.cornerCurve = .continuous
-        spinner.color = .white
-        label.textColor = .white
-        label.font = .preferredFont(forTextStyle: .footnote)
-        label.adjustsFontForContentSizeCategory = true
-        let stack = UIStackView(arrangedSubviews: [spinner, label])
-        stack.spacing = 8
-        stack.alignment = .center
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        backgroundColor = UIColor.black.withAlphaComponent(0.3)
+        for (layer, color) in [(track, UIColor.white.withAlphaComponent(0.25)), (ring, UIColor.white.withAlphaComponent(0.9))] {
+            layer.fillColor = UIColor.clear.cgColor
+            layer.strokeColor = color.cgColor
+            layer.lineWidth = 1.5
+            layer.lineCap = .round
+            self.layer.addSublayer(layer)
+        }
+        ring.strokeEnd = 0
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14)
+            widthAnchor.constraint(equalToConstant: Self.side),
+            heightAnchor.constraint(equalToConstant: Self.side)
         ])
     }
 
@@ -80,7 +53,14 @@ final class ReaderTranslationStatusView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
+        layer.cornerRadius = bounds.width / 2
+        let inset = bounds.insetBy(dx: 3, dy: 3)
+        let path = UIBezierPath(arcCenter: CGPoint(x: inset.midX, y: inset.midY), radius: inset.width / 2,
+                                startAngle: -.pi / 2, endAngle: .pi * 1.5, clockwise: true).cgPath
+        for layer in [track, ring] {
+            layer.frame = bounds
+            layer.path = path
+        }
     }
 
     static func text(_ stage: PipelinePageStage) -> String {
@@ -92,33 +72,86 @@ final class ReaderTranslationStatusView: UIView {
     }
 
     func update(_ stage: PipelinePageStage?) {
-        let now = ProcessInfo.processInfo.systemUptime
-        schedule.update(stage, now: now)
-        appearTask?.cancel()
-        appearTask = nil
-        if let stage {
-            label.text = Self.text(stage)
-            accessibilityLabel = label.text
+        advance(to: stage)
+        present(stage != nil)
+    }
+
+    /// A new stage jumps the ring to its start and creeps on; the end (nil) fills it. A new wait starts empty.
+    private func advance(to stage: PipelinePageStage?) {
+        guard let stage else {
+            if shownStage != nil { animateFill(to: 1, seconds: 0.15) }
+            shownStage = nil
+            return
         }
-        present(schedule.isShown(at: now))
-        // The next change on its own: a waiting pill appearing, or a lingering one hiding.
-        guard let at = schedule.isShown(at: now) ? schedule.hidesAt : schedule.appearsAt else { return }
-        appearTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(0, at - now) * 1_000_000_000))
-            // Any update cancels this task.
-            guard let self, !Task.isCancelled else { return }
-            present(schedule.isShown(at: ProcessInfo.processInfo.systemUptime))
+        guard stage != shownStage else { return }
+        let startsWait = shownStage == nil
+        shownStage = stage
+        accessibilityLabel = Self.text(stage)
+        let span = Self.span(stage)
+        if startsWait {
+            // A new page: empty when nothing shows; while the ring still shows, ease back instead of jumping.
+            if wantsShown { animateFill(to: span.start, seconds: 0.25) } else { setFill(span.start) }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 260_000_000)
+                guard let self, shownStage == stage else { return }
+                animateFill(to: span.end, seconds: span.seconds)
+            }
+            return
         }
+        let now = ring.presentation()?.strokeEnd ?? ring.strokeEnd
+        if now < span.start { setFill(span.start) }
+        animateFill(to: max(now, span.end), seconds: span.seconds)
+    }
+
+    private func setFill(_ value: CGFloat) {
+        ring.removeAllAnimations()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ring.strokeEnd = value
+        CATransaction.commit()
+    }
+
+    private func animateFill(to value: CGFloat, seconds: TimeInterval) {
+        let from = ring.presentation()?.strokeEnd ?? ring.strokeEnd
+        ring.removeAllAnimations()
+        let animation = CABasicAnimation(keyPath: "strokeEnd")
+        animation.fromValue = from
+        animation.toValue = value
+        animation.duration = seconds
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ring.strokeEnd = value
+        CATransaction.commit()
+        ring.add(animation, forKey: "fill")
     }
 
     private func present(_ shown: Bool) {
-        guard shown == isHidden else { return }
-        isHidden = !shown
         if shown {
+            hideTask?.cancel()
+            hideTask = nil
+            guard !wantsShown else { return }
+            wantsShown = true
             superview?.bringSubviewToFront(self)
-            spinner.startAnimating()
+            isHidden = false
+            fade(to: Self.shownAlpha)
         } else {
-            spinner.stopAnimating()
+            guard wantsShown, hideTask == nil else { return }
+            hideTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(Self.hideGrace * 1_000_000_000))
+                guard let self, !Task.isCancelled else { return }
+                hideTask = nil
+                wantsShown = false
+                fade(to: 0)
+            }
+        }
+    }
+
+    private func fade(to value: CGFloat) {
+        UIView.animate(withDuration: 0.35, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.alpha = value
+        } completion: { _ in
+            if !self.wantsShown { self.isHidden = true }
         }
     }
 }

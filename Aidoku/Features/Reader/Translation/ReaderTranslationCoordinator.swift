@@ -207,9 +207,9 @@ final class ReaderTranslationCoordinator {
             host.addSubview(statusView)
             statusView.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                statusView.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor, constant: 8),
-                statusView.centerXAnchor.constraint(equalTo: host.safeAreaLayoutGuide.centerXAnchor),
-                statusView.leadingAnchor.constraint(greaterThanOrEqualTo: host.safeAreaLayoutGuide.leadingAnchor, constant: 16)
+                // Out of the way: tucked into the bottom trailing corner, above the toolbar when it shows.
+                statusView.bottomAnchor.constraint(equalTo: host.safeAreaLayoutGuide.bottomAnchor, constant: -2),
+                statusView.trailingAnchor.constraint(equalTo: host.safeAreaLayoutGuide.trailingAnchor, constant: -6)
             ])
         }
         statusView.update(stage)
