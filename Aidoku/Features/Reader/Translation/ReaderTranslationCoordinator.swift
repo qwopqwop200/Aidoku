@@ -82,6 +82,7 @@ final class ReaderTranslationCoordinator {
     private var failureNotice: UIView?
     private var failureNoticeTask: Task<Void, Never>?
     private let statusView = ReaderTranslationStatusView()
+    private var statusBottom: NSLayoutConstraint?
     private let metadataOwner = UUID()
     private var metadataActivityTask: Task<Void, Never>?
     private var metadataPaused = false
@@ -206,11 +207,17 @@ final class ReaderTranslationCoordinator {
         if stage != nil, statusView.superview == nil, let host = owner?.viewIfLoaded {
             host.addSubview(statusView)
             statusView.translatesAutoresizingMaskIntoConstraints = false
+            // Tucked into the screen's bottom trailing corner, level with the home indicator: below the page and the
+            // toolbar, where nothing is read.
+            statusBottom = statusView.centerYAnchor.constraint(equalTo: host.bottomAnchor)
             NSLayoutConstraint.activate([
-                // Out of the way: tucked into the bottom trailing corner, above the toolbar when it shows.
-                statusView.bottomAnchor.constraint(equalTo: host.safeAreaLayoutGuide.bottomAnchor, constant: -2),
-                statusView.trailingAnchor.constraint(equalTo: host.safeAreaLayoutGuide.trailingAnchor, constant: -6)
+                statusBottom!,
+                statusView.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -28)
             ])
+        }
+        if let host = statusView.superview {
+            let inset = host.safeAreaInsets.bottom
+            statusBottom?.constant = -(inset > 0 ? min(inset / 2, 14) : 10)
         }
         statusView.update(stage)
     }

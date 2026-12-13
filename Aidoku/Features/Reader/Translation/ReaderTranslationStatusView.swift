@@ -1,9 +1,9 @@
 import UIKit
 
-/// The reader's quiet progress ring, shown whenever the visible page is being translated: a small faint ring in a
-/// corner, no text. Stages fill it in order and each creeps on while it runs. It fades in, and fades out only after a
-/// short grace, so turning to a page that is still translating keeps it up (the ring just eases back) instead of
-/// blinking. One size, never takes touches; VoiceOver reads the stage.
+/// The reader's quiet progress ring, shown whenever the visible page is being translated: a tiny bare ring in the
+/// screen's bottom corner, no text. Stages fill it in order and each creeps on while it runs. It fades in, and fades
+/// out only after a short grace, so turning to a page that is still translating keeps it up (the ring just eases
+/// back) instead of blinking. One size, never takes touches; VoiceOver reads the stage.
 @MainActor
 final class ReaderTranslationStatusView: UIView {
     /// How far a stage fills the ring when it starts, where it creeps to, and how long the creep takes.
@@ -14,8 +14,8 @@ final class ReaderTranslationStatusView: UIView {
         case .painting: (0.9, 0.97, 1)
         }
     }
-    static let side: CGFloat = 14
-    private static let shownAlpha: CGFloat = 0.45
+    static let side: CGFloat = 11
+    private static let shownAlpha: CGFloat = 0.7
     /// How long the ring stays after the wait ends, in case the next page starts waiting.
     private static let hideGrace: TimeInterval = 0.8
 
@@ -33,10 +33,9 @@ final class ReaderTranslationStatusView: UIView {
         accessibilityIdentifier = "reader.translation.status"
         isAccessibilityElement = true
         accessibilityTraits = .updatesFrequently
-        backgroundColor = UIColor.black.withAlphaComponent(0.3)
-        for (layer, color) in [(track, UIColor.white.withAlphaComponent(0.25)), (ring, UIColor.white.withAlphaComponent(0.9))] {
+        // Bare ring in the reader's own tones (no plate), so it reads as part of the chrome on light or dark.
+        for layer in [track, ring] {
             layer.fillColor = UIColor.clear.cgColor
-            layer.strokeColor = color.cgColor
             layer.lineWidth = 1.5
             layer.lineCap = .round
             self.layer.addSublayer(layer)
@@ -53,8 +52,9 @@ final class ReaderTranslationStatusView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = bounds.width / 2
-        let inset = bounds.insetBy(dx: 3, dy: 3)
+        track.strokeColor = UIColor.tertiaryLabel.resolvedColor(with: traitCollection).cgColor
+        ring.strokeColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
+        let inset = bounds.insetBy(dx: 1, dy: 1)
         let path = UIBezierPath(arcCenter: CGPoint(x: inset.midX, y: inset.midY), radius: inset.width / 2,
                                 startAngle: -.pi / 2, endAngle: .pi * 1.5, clockwise: true).cgPath
         for layer in [track, ring] {
