@@ -51,6 +51,25 @@ struct SourcePackageExtractorTests {
         #expect(try Data(contentsOf: fixture.destination.appendingPathComponent("Payload/res/icon.png")).count == 300)
     }
 
+    /// iOS temporary folders live under `/private/var`; standardizing dropped `/private` only for paths that exist,
+    /// so the second new file was taken for an escape and every real `.aix` import failed.
+    @Test func extractsUnderPrivatePrefixedFolder() throws {
+        let folder = URL(fileURLWithPath: "/private/tmp/aidoku-aix-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let archiveURL = folder.appendingPathComponent("source.aix")
+        let archive = try Archive(url: archiveURL, accessMode: .create)
+        for (path, data) in [("Payload/filters.json", Data("[]".utf8)), ("Payload/icon.png", Data(repeating: 1, count: 64)),
+                             ("Payload/source.json", Data("{}".utf8))] {
+            try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count), compressionMethod: .deflate) { position, size in
+                data.subdata(in: Int(position)..<Int(position) + size)
+            }
+        }
+        let destination = folder.appendingPathComponent("package", isDirectory: true)
+        try SourcePackageExtractor.extract(archiveURL, to: destination)
+        #expect(FileManager.default.fileExists(atPath: destination.appendingPathComponent("Payload/source.json").path))
+    }
+
     @Test(arguments: ["Payload/../../escape.txt", "/absolute.txt"])
     func rejectsTraversalWithoutWriting(path: String) throws {
         let fixture = Fixture()

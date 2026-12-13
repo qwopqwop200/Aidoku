@@ -51,9 +51,10 @@ enum SourcePackageExtractor {
             for (entry, path) in entries {
                 try Task.checkCancellation()
                 let url = path.isEmpty ? destination : destination.appendingPathComponent(path)
-                let root = destination.standardizedFileURL.path
-                let target = url.standardizedFileURL.path
-                guard target == root || target.hasPrefix(root.hasSuffix("/") ? root : root + "/") else {
+                // `path` is already relative with no `..`; compare plain paths, because `standardizedFileURL`
+                // drops iOS's `/private` prefix only for paths that exist, so the root and a new file disagreed.
+                let root = destination.path.hasSuffix("/") ? String(destination.path.dropLast()) : destination.path
+                guard url.path == root || url.path.hasPrefix(root + "/") else {
                     throw Failure.unsafePath(entry.path)
                 }
                 if entry.type == .directory {
