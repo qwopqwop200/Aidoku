@@ -12,6 +12,9 @@ actor SourceNetwork {
     private var startup: Task<NWEndpoint, Error>?
     private var proxiedSession: URLSession?
     private var proxiedLoader: DataLoader?
+    /// Hosts that failed on a direct connection and therefore go through the bypass relay.
+    /// Everything else connects directly, so unblocked sites pay no relay or DNS-over-HTTPS cost.
+    private var bypassHosts = Set(UserDefaults.standard.stringArray(forKey: "Network.httpsBypassHosts") ?? [])
     private let directLoader: DataLoader = {
         let config = URLSessionConfiguration.default
         config.urlCache = nil
@@ -60,6 +63,35 @@ actor SourceNetwork {
         return config
     }
 
+    /// Errors a censoring network produces for a site (withheld DNS answer, reset handshake, forged certificate).
+    nonisolated static func suggestsBlocking(_ error: Error) -> Bool {
+        guard let code = (error as? URLError)?.code else { return false }
+        return [.cannotFindHost, .dnsLookupFailed, .secureConnectionFailed, .networkConnectionLost, .cannotConnectToHost, .serverCertificateUntrusted,
+                .serverCertificateHasBadDate, .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot].contains(code)
+    }
+
+    /// Whether `url` should try a direct connection first while the bypass is on.
+    func direct(_ url: URL?) -> Bool {
+        guard Self.isEnabled, let host = url?.host?.lowercased() else { return true }
+        return !bypassHosts.contains(host)
+    }
+
+    func markBlocked(_ url: URL?) {
+        guard let host = url?.host?.lowercased(), bypassHosts.insert(host).inserted else { return }
+        UserDefaults.standard.set(Array(bypassHosts.suffix(256)), forKey: "Network.httpsBypassHosts")
+    }
+
+    /// Runs `body` directly when the host is not known to be blocked; a blocking-shaped failure
+    /// remembers the host and repeats the request through the bypass relay.
+    func routed<T: Sendable>(_ url: URL?, _ body: @Sendable (URLSession) async throws -> T) async throws -> T {
+        guard Self.isEnabled, direct(url) else { return try await body(session()) }
+        do { return try await body(.shared) } catch where Self.suggestsBlocking(error) {
+            try Task.checkCancellation()
+            markBlocked(url)
+            return try await body(session())
+        }
+    }
+
     func session() async throws -> URLSession {
         guard Self.isEnabled else { return .shared }
         if let proxiedSession { return proxiedSession }
@@ -70,8 +102,8 @@ actor SourceNetwork {
         return session
     }
 
-    func imageLoader() async throws -> DataLoader {
-        guard Self.isEnabled else { return directLoader }
+    func imageLoader(for url: URL? = nil) async throws -> DataLoader {
+        guard Self.isEnabled, !direct(url) else { return directLoader }
         if let proxiedLoader { return proxiedLoader }
         let config = try await configuration(bypass: true)
         if let proxiedLoader { return proxiedLoader }
@@ -82,11 +114,11 @@ actor SourceNetwork {
     }
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        try await session().data(for: request)
+        try await routed(request.url) { try await $0.data(for: request) }
     }
 
     func download(for request: URLRequest) async throws -> (URL, URLResponse) {
-        try await session().download(for: request)
+        try await routed(request.url) { try await $0.download(for: request) }
     }
 
     nonisolated func object<T: Decodable>(from url: URL) async throws -> T { try await object(from: URLRequest(url: url)) }
@@ -140,14 +172,37 @@ final class SourceImageDataLoader: DataLoading, @unchecked Sendable {
     func loadData(with request: URLRequest, didReceiveData: @escaping @Sendable (Data, URLResponse) -> Void,
                   completion: @escaping @Sendable (Error?) -> Void) -> any Cancellable {
         let operation = Operation()
-        operation.setTask(Task {
-            do {
-                let loader = try await network.imageLoader()
-                try Task.checkCancellation()
-                operation.setLoad(loader.loadData(with: request, didReceiveData: didReceiveData, completion: completion))
-            } catch { completion(error) }
-        })
+        let network = network
+        @Sendable func start(retried: Bool) {
+            operation.setTask(Task {
+                do {
+                    let direct = await network.direct(request.url)
+                    let loader = try await network.imageLoader(for: request.url)
+                    try Task.checkCancellation()
+                    let received = ReceivedFlag()
+                    operation.setLoad(loader.loadData(with: request, didReceiveData: { d, r in
+                        received.set(); didReceiveData(d, r)
+                    }, completion: { error in
+                        let any = received.value
+                        // A direct attempt that a censoring network cut off before any byte arrived goes through the relay once.
+                        if let error, direct, !retried, !any, SourceNetwork.isEnabled, SourceNetwork.suggestsBlocking(error) {
+                            Task { await network.markBlocked(request.url); start(retried: true) }
+                            return
+                        }
+                        completion(error)
+                    }))
+                } catch { completion(error) }
+            })
+        }
+        start(retried: false)
         return operation
+    }
+
+    private final class ReceivedFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag = false
+        func set() { lock.withLock { flag = true } }
+        var value: Bool { lock.withLock { flag } }
     }
 
     private final class Operation: DataLoadingPriorityUpdating, @unchecked Sendable {

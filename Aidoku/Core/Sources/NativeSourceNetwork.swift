@@ -37,11 +37,14 @@ enum NativeSourceNetwork {
         session: URLSession? = nil,
         maximum: Int = maximumBodyBytes
     ) async throws -> (Data, URLResponse) {
-        let resolvedSession = if let session { session } else { try await SourceNetwork.shared.session() }
-        do {
-            return try await SourceResponseBody.read(request, session: resolvedSession) { _ in .limited(maximum) }
-        } catch is SourceResponseBody.TooLarge {
-            throw URLError(.dataLengthExceedsMaximum)
+        @Sendable func read(_ session: URLSession) async throws -> (Data, URLResponse) {
+            do {
+                return try await SourceResponseBody.read(request, session: session) { _ in .limited(maximum) }
+            } catch is SourceResponseBody.TooLarge {
+                throw URLError(.dataLengthExceedsMaximum)
+            }
         }
+        if let session { return try await read(session) }
+        return try await SourceNetwork.shared.routed(request.url, read)
     }
 }

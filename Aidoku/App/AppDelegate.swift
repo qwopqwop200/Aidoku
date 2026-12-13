@@ -182,6 +182,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         }
 
         DataLoader.sharedUrlCache.diskCapacity = 0
+        // Source responses (lists, gallery info, chapter data) reuse what servers allow to be cached;
+        // the system default of 10 MB on disk is used up after a few listings.
+        URLCache.shared = URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 128 * 1024 * 1024, directory: nil)
 
         let pipeline = ImagePipeline(delegate: self) {
             let dataLoader = SourceImageDataLoader()
