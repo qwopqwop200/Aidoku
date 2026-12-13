@@ -38,6 +38,7 @@ final class ReaderTranslationPage {
     private var pipelineFailed = false
     private(set) var isPresentingPipeline = false
     var hasPipelineWork: Bool { pipelineTask != nil }
+    var hasFailedPipeline: Bool { pipelineFailed }
 
     /// Live pages, so a page finished by look-ahead attaches before it turns or scrolls into view.
     private static let live = NSHashTable<ReaderTranslationPage>.weakObjects()
@@ -100,8 +101,8 @@ extension ReaderTranslationPage {
             return
         }
         begin(key: key, source: image)
+        // A retranslate stays requested until its run is presented: a run cancelled or left does not lose it.
         let issued = generation, refresh = refreshRequested
-        refreshRequested = false
         let visibleStart = ProcessInfo.processInfo.systemUptime
         pipelineTask = Task { [weak self] in
             do {
@@ -132,6 +133,7 @@ extension ReaderTranslationPage {
                 ReaderTranslationDiagnostics.record("pipeline_visible_ready", page: sourcePage.index + 1,
                     elapsedMilliseconds: (ProcessInfo.processInfo.systemUptime - visibleStart) * 1000,
                     outcome: output.timings == nil ? 1 : 0)
+                if refresh { refreshRequested = false }
                 displayPipeline(UIImage(cgImage: output.image, scale: image.scale, orientation: .up), source: image, settings: settings)
                 onPresented()
             } catch {
@@ -139,7 +141,6 @@ extension ReaderTranslationPage {
                 pipelineTask = nil
                 guard !(error is CancellationError) else {
                     pipelineIdentity = nil
-                    if refresh { refreshRequested = true }
                     return
                 }
                 pipelineFailed = true
@@ -193,6 +194,8 @@ extension ReaderTranslationPage {
 
     /// A cached pipeline bitmap attached in the loader's source commit; a later `processPipeline` is then free.
     private func displayLoadedPipeline(_ output: UIImage, key: String, source: UIImage, settings: ReaderTranslationSettings) {
+        // A page waiting for its retranslate shows no cached (old) translation.
+        guard !refreshRequested else { return }
         if isPresentingPipeline, pipelineIdentity == key, pipelineSource === source {
             cachedOverlay?.setPresentationHidden(!settings.overlay.visible)
             return
@@ -206,7 +209,7 @@ extension ReaderTranslationPage {
         finishedGeneration &+= 1
         for page in live.allObjects {
             // A page with its own pipeline task joins the same computation and presents it itself.
-            guard page.pipelineTask == nil, !(page.isPresentingPipeline && page.pipelineIdentity == key),
+            guard page.pipelineTask == nil, !page.refreshRequested, !(page.isPresentingPipeline && page.pipelineIdentity == key),
                   let source = page.imageView?.image, let sourcePage = page.sourcePage, fits(output, source: source),
                   ReaderTranslationPipelineService.cacheKey(page: sourcePage.translationCacheKey,
                       crop: sourcePage.translationSourceRect ?? ReaderTranslationSplitGeometry.unit, settings: settings) == key

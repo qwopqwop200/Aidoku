@@ -121,10 +121,14 @@ enum PipelineGrouping {
                 confidence: Double(line.confidence), source: line.text)
         }
         var blocks = blocks
+        // Slots already reread, so a block glossing the same kanji twice (人=ひと, 人=ひと) fills each in turn.
+        var taken: Set<[Int]> = []
         for (rail, host, crop) in PipelineParagraphGrouping.rubyCrops(inputs) {
             guard let old = PipelineParagraphGrouping.rubyHint(inputs[rail], host: inputs[host]),
                   let b = blocks.firstIndex(where: { $0.lines.contains { $0.polygon == usable[rail].polygon } }),
-                  let slot = blocks[b].readings?.firstIndex(of: old) else { continue }
+                  let slot = blocks[b].readings?.indices.first(where: { blocks[b].readings?[$0] == old && !taken.contains([b, $0]) })
+            else { continue }
+            taken.insert([b, slot])
             let polygon = [CGPoint(x: crop.minX, y: crop.minY), CGPoint(x: crop.maxX, y: crop.minY),
                            CGPoint(x: crop.maxX, y: crop.maxY), CGPoint(x: crop.minX, y: crop.maxY)]
             guard let result = try? await PipelineRecognition.readCharacters(polygon, frame: frame, engine: engine, rank: rank)
@@ -144,8 +148,9 @@ enum PipelineGrouping {
                 // CTC emits near a character's middle: half a kana (the rail's width) past each emitted end.
                 let start = crop.minY - pad + CGFloat(first.span.lowerBound) * along - crop.width / 2
                 let end = crop.minY - pad + CGFloat(last.span.upperBound) * along + crop.width / 2
+                let low = min(max(crop.minY, start), crop.maxY)
                 hint = PipelineParagraphGrouping.rubyHint(inputs[rail], host: inputs[host], reading: text,
-                                                          span: max(crop.minY, start)...min(crop.maxY, max(start, end)))
+                                                          span: low...max(low, min(crop.maxY, end)))
             }
             if let hint { blocks[b].readings?[slot] = hint }
         }
@@ -325,6 +330,8 @@ extension PipelineGrouping {
             block.polygon = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
                              CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
             block.sourceText = joinedText(parts.map(\.sourceText))
+            let readings = parts.flatMap { $0.readings ?? [] }
+            block.readings = readings.isEmpty ? nil : readings
             block.measureBounds = parts.contains { $0.measureBounds != nil }
                 ? parts.reduce(CGRect.null) { $0.union($1.measureBounds ?? $1.bounds) } : nil
             block.balloon = enclosingBalloon(block.bounds, balloons)

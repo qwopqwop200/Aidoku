@@ -144,11 +144,12 @@ enum PipelineReplyText {
     static func isJapanese(_ scalar: Unicode.Scalar) -> Bool { isKana(scalar) || (0x3400...0x9FFF).contains(scalar.value) }
 
     /// Drops a source sound mark left in a reply ("못 참겠어…っ", "done…っと", "不行…っ"): a kana run that opens on a
-    /// small kana with at most one more kana, not next to other kana; longer kana (a quoted term) stays.
+    /// small kana with at most one more kana, not next to other kana or a kanji (言っ); longer kana (a quoted term)
+    /// and the counter ヶ/ヵ (3ヶ月, 霞ヶ関) stay.
     static func droppingKanaMarks(_ text: String) -> String {
         guard text.unicodeScalars.contains(where: isKana) else { return text }
         return text.replacingOccurrences(
-            of: "(?<![\\u3040-\\u30FF])[ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ]+[\\u3040-\\u30FF]?(?![\\u3040-\\u30FF])",
+            of: "(?<![\\u3040-\\u30FF\\u3400-\\u9FFF])[ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ]+[\\u3040-\\u30FF]?(?![\\u3040-\\u30FF])",
             with: "", options: .regularExpression)
     }
 

@@ -11,7 +11,7 @@ actor ReaderTranslationPipelineService {
     static let version = "v2-pipeline-3"
     /// Bump when S4b boxes or S6-S9 can change; re-renders from stored blocks. A stored page repaints
     /// its text (S10) at every load, so an S10-only change needs no bump.
-    static let renderVersion = "v2-render-10"
+    static let renderVersion = "v2-render-11"
 
     enum Failure: Error { case imageUnavailable }
 
@@ -45,6 +45,8 @@ actor ReaderTranslationPipelineService {
     private var storedLoads: [String: Task<CGImage?, Never>] = [:]
     /// Provider requests by page key, joined by a later computation of the same page.
     nonisolated let paidRequests = PipelinePaidRequests()
+    /// Bumped per page key by a retranslate: runs started before it store nothing (no old page over the new one).
+    nonisolated let refreshes = PipelineRefreshEpochs()
     private let availableMemory: @Sendable () -> UInt64
     private let memoryProfile: PipelinePerformanceProfile
 
@@ -270,6 +272,8 @@ actor ReaderTranslationPipelineService {
                                      reusesImage: false, stages: relay)
         }
         if refresh {
+            refreshes.bump(key)
+            memory.remove(key)
             paidRequests.remove(key)
         } else if let image = memory.image(for: key) {
             return PageOutput(image: image, timings: nil, fromCache: true)
@@ -283,12 +287,13 @@ actor ReaderTranslationPipelineService {
             let priorities = TranslationRequestPrioritySet()
             priorities.set(priority, for: consumer)
             let stages = PipelineStageRelay()
+            let epoch = refreshes.epoch(key)
             let task = Task { [weak self] () throws -> PageOutput in
                 guard let self else { throw CancellationError() }
                 let output = try await self.compute(source, key: key, persists: persists, settings: settings,
                                                     priority: .shared(priorities), reusesImage: !refresh,
                                                     replays: !refresh, stages: stages)
-                await self.remember(output.image, for: key)
+                if self.refreshes.epoch(key) == epoch { await self.remember(output.image, for: key) }
                 return output
             }
             flight = Flight(task: task, priorities: priorities, stages: stages)
@@ -309,9 +314,13 @@ actor ReaderTranslationPipelineService {
         priority: TranslationRequestPriority, reusesImage: Bool, refresh: Bool, partial: (@Sendable (CGImage) async -> Void)?,
         stage: (@Sendable (PipelinePageStage) -> Void)?
     ) async throws -> PageOutput {
-        if reusesImage, !refresh, let key, let image = memory.image(for: key) {
+        if refresh, let key {
+            refreshes.bump(key)
+            memory.remove(key)
+        } else if reusesImage, let key, let image = memory.image(for: key) {
             return PageOutput(image: image, timings: nil, fromCache: true)
         }
+        let epoch = key.map { refreshes.epoch($0) }
         let parts = bands.compactMap { ReaderTranslationTallPage.crop(source, $0) }
         guard parts.count == bands.count, let canvas = ReaderTranslationTallPage.canvas(source) else { throw Failure.imageUnavailable }
         var timings = PipelineTimings(), fromCache = true, done = 0
@@ -333,7 +342,7 @@ actor ReaderTranslationPipelineService {
             }
         }
         guard let image = canvas.makeImage() else { throw Failure.imageUnavailable }
-        if reusesImage, let key { remember(image, for: key) }
+        if reusesImage, let key, refreshes.epoch(key) == epoch { remember(image, for: key) }
         return PageOutput(image: image, timings: fromCache ? nil : timings, fromCache: fromCache)
     }
 
@@ -382,6 +391,9 @@ actor ReaderTranslationPipelineService {
         let models = try await residentModels()
         let translate = translateBlocks
         let paid = paidRequests
+        let refreshes = refreshes, epoch = key.map { refreshes.epoch($0) }
+        /// False once a retranslate of this page started after this run: its rows would overwrite the new ones.
+        let current: @Sendable () -> Bool = { key.map { refreshes.epoch($0) == epoch } ?? true }
         let failure = PipelineTranslationFailureBox()
         let earlyStore = PipelineStoreTaskBox()
         let page = PipelinePage(id: key ?? UUID().uuidString, image: source, readingDirection: settings.readingDirection)
@@ -418,7 +430,7 @@ actor ReaderTranslationPipelineService {
                             if let key, let cache, let translationGeneration {
                                 let merged = Self.merged(translated, into: blocks, eligible: ids)
                                 earlyStore.set(Task {
-                                    guard let data = PipelineStoredTranslation.encode(merged) else { return }
+                                    guard current(), let data = PipelineStoredTranslation.encode(merged) else { return }
                                     try? await cache.store(data, for: Self.blocksKey(key), kind: .translation,
                                                            generation: translationGeneration)
                                 })
@@ -481,6 +493,7 @@ actor ReaderTranslationPipelineService {
             let blocks = result.blocks, placed = result.placed, background = result.background ?? (output === source ? [] : nil)
             let storesBlocks = replayBlocks == nil
             Task.detached(priority: .utility) {
+                guard current() else { return }
                 if storesBlocks, let translationGeneration, let data = PipelineStoredTranslation.encode(blocks) {
                     // The final row must land after the early one.
                     await earlyStore.task?.value
@@ -779,6 +792,14 @@ final class PipelineTranslationFailureBox: @unchecked Sendable {
     private var stored: Error?
     var error: Error? { lock.withLock { stored } }
     func store(_ error: Error) { lock.withLock { if stored == nil { stored = error } } }
+}
+
+/// Per page key, how many retranslates started; a run stores only while its count is current.
+final class PipelineRefreshEpochs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    func epoch(_ key: String) -> Int { lock.withLock { counts[key] ?? 0 } }
+    func bump(_ key: String) { lock.withLock { counts[key, default: 0] += 1 } }
 }
 
 /// The write of a page's blocks row made when its provider reply arrives.

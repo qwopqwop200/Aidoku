@@ -459,6 +459,36 @@ struct ReaderPipelineAdmissionTests {
         #expect(!stored.isEmpty && stored.allSatisfy { $0 == "다시 번역한 글" })
     }
 
+    /// A run still going when its page is retranslated stores nothing: the new translation is not overwritten.
+    @Test func retranslateIsNotOverwrittenByTheOlderRun() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PipelineRefreshRace-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = ReaderTranslationDiskCache(directory: root)
+        let gate = PipelineGate(), calls = PipelineSentIDs()
+        let service = ReaderTranslationPipelineService(
+            translateBlocks: { blocks, _, _, _, _ in
+                calls.append([blocks.count])
+                let old = calls.ids.count == 1
+                if old { await gate.wait() }
+                return blocks.map { var output = $0; output.translation = old ? "예전" : "새 번역"; return output }
+            },
+            diskCache: disk, observesMemoryWarnings: false)
+        var settings = ReaderTranslationSettings(defaults: UserDefaults(suiteName: "PipelineRefreshRace-\(UUID())")!)
+        settings.sourceLanguage = "auto"
+        let page = PipelineSyntheticPages.make()
+        let older = Task { try await service.translatePage(page, cacheKey: "k", settings: settings, priority: .prefetch) }
+        for _ in 0..<500 where await gate.waiters == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        let refreshed = try await service.translatePage(page, cacheKey: "k", settings: settings, refresh: true)
+        await gate.open()
+        _ = try? await older.value
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let after = try await service.translatePage(page, cacheKey: "k", settings: settings)
+        #expect(after.fromCache && after.image === refreshed.image)
+        let data = try? await disk.data(for: "k-blocks", kind: .translation)
+        let stored = (data.flatMap(PipelineStoredTranslation.decode) ?? []).map(\.translation)
+        #expect(!stored.isEmpty && stored.allSatisfy { $0 == "새 번역" })
+    }
+
     /// A page left while its provider call runs and then shown again joins that call instead of paying twice.
     @Test func reenteredPageJoinsItsRunningProviderCall() async throws {
         let gate = PipelineGate(), calls = PipelineSentIDs()

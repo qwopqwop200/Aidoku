@@ -2795,12 +2795,16 @@ enum PipelineLayout {
             default: scalar
             }
         }))
-        // A reply in a script other than Japanese (Hangul, Latin, Cyrillic, ...) drops leftover source sound marks.
-        if result.unicodeScalars.contains(where: PipelineReplyText.isKana), result.unicodeScalars.contains(where: {
-            $0.properties.isAlphabetic && !PipelineReplyText.isJapanese($0) && !PipelineReplyText.isKana($0)
-                && !(0xF900...0xFAFF).contains($0.value) && !(0x20000...0x3FFFF).contains($0.value)
-        }) {
-            result = PipelineReplyText.droppingKanaMarks(result)
+        // A reply in a script other than Japanese drops leftover source sound marks: any Hangul, Cyrillic, ... text,
+        // or Latin text with no kanji and far more Latin than kana (a Japanese reply may hold Latin: "LINEは3ヶ月", "OKっす").
+        if result.unicodeScalars.contains(where: PipelineReplyText.isKana) {
+            var latin = 0, kana = 0, other = false, kanji = false
+            for scalar in result.unicodeScalars where scalar.properties.isAlphabetic {
+                if PipelineReplyText.isKana(scalar) { kana += 1 } else if PipelineReplyText.isJapanese(scalar)
+                    || (0xF900...0xFAFF).contains(scalar.value) || (0x20000...0x3FFFF).contains(scalar.value) { kanji = true }
+                else if scalar.value < 0x250 || (0x1E00...0x1EFF).contains(scalar.value) { latin += 1 } else { other = true }
+            }
+            if other || (!kanji && latin >= 3 * kana) { result = PipelineReplyText.droppingKanaMarks(result) }
         }
         if hangul {
             if result.unicodeScalars.contains(where: { $0 == "ー" || $0 == "ｰ" }) {

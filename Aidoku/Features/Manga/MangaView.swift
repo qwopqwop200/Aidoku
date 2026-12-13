@@ -787,7 +787,7 @@ extension MangaView {
     /// Chapters already in the target language are not offered a translated download.
     private func translatesAny(_ chapters: [AidokuRunner.Chapter]) -> Bool {
         let settings = ReaderTranslationSettings()
-        return chapters.contains { settings.translatesWork(language: $0.language ?? viewModel.source?.languages.first) }
+        return chapters.contains { settings.translatesWork(language: $0.language ?? viewModel.source.flatMap { $0.languages.count == 1 ? $0.languages.first : nil }) }
     }
 
     private func startDownload(_ chapters: [AidokuRunner.Chapter], translatesImages: Bool) {

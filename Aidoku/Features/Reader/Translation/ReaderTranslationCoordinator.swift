@@ -13,7 +13,7 @@ extension ReaderViewController {
     var translationPreviewPages: [ReaderTranslationPage] { reader?.translationPreviewPages() ?? [] }
     var translationChapterKey: String { chapter.key }
     var translationGlossaryKey: String? { isTemporaryImageSession ? nil : TranslationGlossaryStore.key(manga.identifier) }
-    var translationWorkLanguage: String? { chapter.language ?? source?.languages.first }
+    var translationWorkLanguage: String? { chapter.language ?? source.flatMap { $0.languages.count == 1 ? $0.languages.first : nil } }
     func translationWidePageLayout(for page: Page?) -> ReaderTranslationWidePageLayout {
         (reader as? ReaderPagedViewController)?.translationWidePageLayout(for: page) ?? .whole
     }

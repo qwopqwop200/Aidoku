@@ -262,7 +262,7 @@ extension DownloadTask {
 
         let download = downloads[0]
         let translationSettings = download.translatesImages == true ? await MainActor.run {
-            Self.translationSettings(for: download, sourceLanguage: source.languages.first)
+            Self.translationSettings(for: download, sourceLanguage: source.languages.count == 1 ? source.languages.first : nil)
         } : nil
         guard !Task.isCancelled, running, downloads.first == download else { return false }
         currentPage = 0

@@ -661,6 +661,12 @@ struct PipelineStageTests {
         #expect(PipelineLayout.displayText("Нет…っと") == "Нет…")
         #expect(PipelineLayout.displayText("やめてっ") == "やめてっ")
         #expect(PipelineReplyText.droppingKanaMarks("不行…っ") == "不行…")
+        // The counter ヶ and kana after a kanji are words, and a Japanese reply may hold Latin.
+        #expect(PipelineReplyText.droppingKanaMarks("我們去霞ヶ關…っ") == "我們去霞ヶ關…")
+        #expect(PipelineReplyText.droppingKanaMarks("3ヶ月") == "3ヶ月")
+        #expect(PipelineLayout.displayText("LINEは3ヶ月") == "LINEは3ヶ月")
+        #expect(PipelineLayout.displayText("OKっす！") == "OKっす！")
+        #expect(PipelineLayout.displayText("No way…っ") == "No way…")
         #expect(PipelineLayout.displayText("알고 있다니까!\u{200B}\u{200B} 그보다") == "알고 있다니까! 그보다")
         #expect(PipelineLayout.displayText("두근  두근\n  둘째 줄") == "두근 두근\n둘째 줄")
         #expect(PipelineLayout.displayText("검사 중에/숨기고\u{2800}있잖아") == "검사 중에 숨기고 있잖아")
