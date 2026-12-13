@@ -1,28 +1,43 @@
 import UIKit
 
 /// When the reader's waiting pill shows: once a visible page has waited `delay` for its translation, so cached
-/// and fast pages never flash it. Stage changes while waiting keep the clock; a new wait restarts it.
+/// and fast pages never flash it; once shown it stays at least `minimumShown`, so a page finishing just after it
+/// appears does not blink it. Stage changes while waiting keep the clock; a new wait restarts it (or, while the
+/// pill still shows, keeps it up).
 struct ReaderTranslationStatusSchedule: Equatable {
-    static let delay: TimeInterval = 0.5
+    static let delay: TimeInterval = 1.0
+    static let minimumShown: TimeInterval = 0.4
     private(set) var stage: PipelinePageStage?
     private(set) var waitingSince: TimeInterval?
+    /// After the wait ended: the pill that appeared stays until then.
+    private(set) var lingersUntil: TimeInterval?
 
     mutating func update(_ stage: PipelinePageStage?, now: TimeInterval) {
+        let shown = isShown(at: now)
         self.stage = stage
         if stage == nil {
+            if let waitingSince, now >= waitingSince + Self.delay {
+                let until = waitingSince + Self.delay + Self.minimumShown
+                lingersUntil = until > now ? until : nil
+            }
             waitingSince = nil
         } else if waitingSince == nil {
-            waitingSince = now
+            // A new wait while the pill still lingers keeps it up instead of hiding and re-showing it.
+            waitingSince = shown ? now - Self.delay : now
+            lingersUntil = nil
         }
     }
 
     func isShown(at now: TimeInterval) -> Bool {
-        guard stage != nil, let waitingSince else { return false }
+        if stage == nil { return lingersUntil.map { now < $0 } ?? false }
+        guard let waitingSince else { return false }
         return now - waitingSince >= Self.delay
     }
 
     /// When a still-waiting pill appears.
     var appearsAt: TimeInterval? { stage == nil ? nil : waitingSince.map { $0 + Self.delay } }
+    /// When a pill kept up after its wait ended hides.
+    var hidesAt: TimeInterval? { stage == nil ? lingersUntil : nil }
 }
 
 /// The reader's pill while the visible page waits for its translation: a spinner and the current stage. It
@@ -85,14 +100,14 @@ final class ReaderTranslationStatusView: UIView {
             label.text = Self.text(stage)
             accessibilityLabel = label.text
         }
-        guard !schedule.isShown(at: now) else { return present(true) }
-        present(false)
-        guard let appearsAt = schedule.appearsAt else { return }
+        present(schedule.isShown(at: now))
+        // The next change on its own: a waiting pill appearing, or a lingering one hiding.
+        guard let at = schedule.isShown(at: now) ? schedule.hidesAt : schedule.appearsAt else { return }
         appearTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(0, appearsAt - now) * 1_000_000_000))
-            // Any update cancels this task: the page is still waiting.
+            try? await Task.sleep(nanoseconds: UInt64(max(0, at - now) * 1_000_000_000))
+            // Any update cancels this task.
             guard let self, !Task.isCancelled else { return }
-            present(schedule.stage != nil)
+            present(schedule.isShown(at: ProcessInfo.processInfo.systemUptime))
         }
     }
 
