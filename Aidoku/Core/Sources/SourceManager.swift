@@ -128,6 +128,13 @@ extension SourceManager {
         return await createCustomSource(.local) != nil
     }
 
+    private final class LoadedSources: @unchecked Sendable {
+        private let lock = NSLock()
+        private var table: [NSManagedObjectID: Result<AidokuRunner.Source?, Error>] = [:]
+        func set(_ result: Result<AidokuRunner.Source?, Error>, for id: NSManagedObjectID) { lock.withLock { table[id] = result } }
+        func result(for id: NSManagedObjectID) -> Result<AidokuRunner.Source?, Error>? { lock.withLock { table[id] } }
+    }
+
     private struct InstalledSourceSnapshot {
         var sources: [String: AidokuRunner.Source] = [:]
         var unavailableReasons: [String: String] = [:]
@@ -139,16 +146,21 @@ extension SourceManager {
         }
         let candidates = objects.filter { !disabledSourceKeys.contains($0.id) }
         // Packages are independent: load a few at once, then merge in fetch order so duplicates resolve as before.
-        var results = [Result<AidokuRunner.Source?, Error>](repeating: .success(nil), count: candidates.count)
-        await withTaskGroup(of: (Int, Result<AidokuRunner.Source?, Error>).self) { group in
-            for (index, dbSource) in candidates.enumerated() {
-                if index >= 4, let (done, result) = await group.next() { results[done] = result }
+        // Each task stores its own result: in optimized builds the (key, result) tuples coming back through
+        // group.next() lost their key, so all results but one were dropped and installed sources showed as
+        // failed to import.
+        let loaded = LoadedSources()
+        await withTaskGroup(of: Void.self) { group in
+            for (count, dbSource) in candidates.enumerated() {
+                if count >= 4 { await group.next() }
                 group.addTask {
-                    do { return (index, .success(try await dbSource.loadNewSource())) } catch { return (index, .failure(error)) }
+                    let result: Result<AidokuRunner.Source?, Error>
+                    do { result = .success(try await dbSource.loadNewSource()) } catch { result = .failure(error) }
+                    loaded.set(result, for: dbSource.objectID)
                 }
             }
-            for await (done, result) in group { results[done] = result }
         }
+        let results = candidates.map { loaded.result(for: $0.objectID) ?? .success(nil) }
         var snapshot = InstalledSourceSnapshot()
         for (dbSource, result) in zip(candidates, results) {
             do {
@@ -161,6 +173,7 @@ extension SourceManager {
                     }
                 } else {
                     snapshot.unavailableReasons[dbSource.id] = NSLocalizedString("SOURCE_IMPORT_FAIL_TEXT")
+                    LogManager.logger.error("Source \(dbSource.id) has no package to load (path: \(dbSource.path ?? "nil"), api: \(dbSource.apiVersion ?? "nil"))")
                 }
             } catch {
                 snapshot.unavailableReasons[dbSource.id] = error.aidokuDescription()
@@ -1034,7 +1047,7 @@ extension SourceManager {
         func isCurrent() -> Bool { sourceLoadOwnership.isCurrent(ticket, sourceKey: sourceKey) && !disabledSourceKeys.contains(sourceKey) }
         guard isCurrent() else { return }
         unavailableSourceReasons[sourceKey] = error?.aidokuDescription() ?? NSLocalizedString("SOURCE_IMPORT_FAIL_TEXT")
-        if let error { LogManager.logger.error("Failed to load source \(sourceKey): \(error)") }
+        LogManager.logger.error("Failed to load source \(sourceKey): \(error.map { "\($0)" } ?? "no package")")
         await publishSourceState()
         guard isCurrent() else { return }
         notifySourcesUnloaded(keys: [sourceKey], skipUpdateNotification: skipUpdateNotification)
