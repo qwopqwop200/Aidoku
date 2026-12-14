@@ -861,12 +861,12 @@ struct PipelinePerformanceProfile: Equatable, Sendable {
             profile = Self(
                 minimumHeadroom: 640 * mib, decodeWorkingMultiplier: 3, decodeReserve: 256 * mib,
                 pageCacheMinimumBytes: 96 * Int(mib), pageCacheMaximumBytes: 768 * Int(mib), pageCacheSpareDivisor: 2,
-                frontSlots: 4, backSlots: 4, lookaheadExtraPages: 3, providerConcurrencyCap: 8)
+                frontSlots: 4, backSlots: 4, lookaheadExtraPages: 5, providerConcurrencyCap: 8)
         } else if physicalMemory >= 7 * gib {
             profile = Self(
                 minimumHeadroom: 768 * mib, decodeWorkingMultiplier: 3, decodeReserve: 320 * mib,
                 pageCacheMinimumBytes: 64 * Int(mib), pageCacheMaximumBytes: 512 * Int(mib), pageCacheSpareDivisor: 3,
-                frontSlots: 3, backSlots: 4, lookaheadExtraPages: 2, providerConcurrencyCap: 6)
+                frontSlots: 3, backSlots: 4, lookaheadExtraPages: 4, providerConcurrencyCap: 6)
         } else if physicalMemory >= 5 * gib {
             profile = Self(
                 minimumHeadroom: 896 * mib, decodeWorkingMultiplier: 3, decodeReserve: 384 * mib,

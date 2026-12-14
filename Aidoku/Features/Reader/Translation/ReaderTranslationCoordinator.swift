@@ -63,13 +63,14 @@ struct ReaderTranslationLookaheadPace {
         secondsLatency = Self.average(secondsLatency, min(120, max(0.05, now - started)))
     }
 
-    // `growth`: extra pages memory allows. Never above `limit` (nil = unlimited), never below min(base, 2).
+    // `growth`: extra pages memory allows. Never above `limit` (nil = unlimited); pace only grows it past `base`,
+    // since a slow average hides quick runs of page turns that would outrun a shorter window.
     func count(base: Int, limit: Int?, growth: Int) -> Int {
         let ceiling = min(limit ?? .max, base + max(0, growth))
         guard let secondsPerPage, let secondsPerTranslation else { return min(base, ceiling) }
         let cost = max(secondsPerTranslation, secondsLatency ?? 0)
         let needed = Int(min(64, (cost / secondsPerPage).rounded(.up))) + 1
-        return min(ceiling, max(min(base, 2), needed))
+        return min(ceiling, max(base, needed))
     }
 }
 

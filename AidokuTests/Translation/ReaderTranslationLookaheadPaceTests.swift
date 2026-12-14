@@ -25,9 +25,9 @@ struct ReaderTranslationLookaheadPaceTests {
         #expect(fast.count(base: 1, limit: nil, growth: 0) == 1)
     }
 
-    @Test func slowReadersGetFewerPagesButAtLeastTwo() {
+    @Test func slowReadersKeepTheBaseWindow() {
         let slow = pace(secondsPerPage: 30, secondsPerTranslation: 5)
-        #expect(slow.count(base: 4, limit: nil, growth: 4) == 2)
+        #expect(slow.count(base: 4, limit: nil, growth: 4) == 4)
         #expect(slow.count(base: 1, limit: nil, growth: 0) == 1)
         #expect(slow.count(base: 4, limit: 0, growth: 4) == 0)
     }
