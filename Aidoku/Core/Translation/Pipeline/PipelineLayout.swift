@@ -39,14 +39,13 @@ enum PipelineLayout {
     static func capRatio(_ block: PipelineBlock, pageWidth: CGFloat) -> CGFloat {
         block.balloon == nil || isShout(block, pageWidth: pageWidth) ? 1 : PipelineTuning.current.layoutBalloonCap
     }
-    /// A short cry lettered at `shoutSize` of the page width or more, in no balloon S4b found: already big, it keeps its
-    /// source size (phone page 001-069: three ぶち♡ at 130 px grew to 176 px in a wide RF region; 830: 4 blocks on 3 pages).
+    /// Lettering at `shoutSize` of the page width or more, in no balloon S4b found, is already big: it keeps its source
+    /// size (phone page 001-069: three ぶち♡ at 130 px grew to 176 px in a wide RF region; 830: 21 blocks on 15 pages,
+    /// typeset score unchanged).
     static func isShout(_ block: PipelineBlock, pageWidth: CGFloat) -> Bool {
         block.detectedBalloon == nil && pageWidth > 0 && sourcePixels(block) >= shoutSize * pageWidth
-            && block.sourceText.filter { !$0.isWhitespace }.count <= shoutLength
     }
-    static let shoutSize: CGFloat = 0.05
-    static let shoutLength = 4
+    static let shoutSize: CGFloat = 0.055
     /// One line over `thinLines` x thinner than its size estimate: small lettering (a whisper) read at its neighbours'
     /// size. It sets alone, outside every family (phone page 001-063: a 29 px column read at 45 px held the page's
     /// balloons at 24 px instead of 48.5).
