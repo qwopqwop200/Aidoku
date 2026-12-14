@@ -26,17 +26,19 @@ enum PipelineCohort {
         var sources: [CGFloat], caps: [CGFloat], cohorts: [[Int]]
     }
 
-    static func plan(_ blocks: [PipelineBlock], sources raw: [CGFloat], capRatio: (PipelineBlock) -> CGFloat, floor: CGFloat) -> Plan {
+    static func plan(_ blocks: [PipelineBlock], sources raw: [CGFloat], capRatio: (PipelineBlock) -> CGFloat, floor: CGFloat,
+                     alone: (PipelineBlock) -> Bool = { _ in false }) -> Plan {
         var sources = raw
         let members = blocks.indices.sorted { (raw[$0], $0) < (raw[$1], $1) }
         for band in chains(members, values: raw, ratio: snapRatio) where band.count >= 2 {
             let median = median(band.map { raw[$0] })
             for index in band { sources[index] = median }
         }
-        var cohorts = chains(members, values: sources, ratio: cohortRatio).filter { $0.count >= 2 }
+        let loners = Set(blocks.indices.filter { alone(blocks[$0]) })
+        var cohorts = chains(members.filter { !loners.contains($0) }, values: sources, ratio: cohortRatio).filter { $0.count >= 2 }
         // A block left out of every family joins the nearest family within the snap ratio.
         let grouped = Set(cohorts.joined())
-        for index in blocks.indices where !grouped.contains(index) {
+        for index in blocks.indices where !grouped.contains(index) && !loners.contains(index) {
             let near = cohorts.indices.map { ($0, median(cohorts[$0].map { sources[$0] })) }.filter { _, mid in
                 max(mid, sources[index]) <= min(mid, sources[index]) * snapRatio
             }.min { abs($0.1 - sources[index]) < abs($1.1 - sources[index]) }

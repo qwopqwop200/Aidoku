@@ -240,11 +240,11 @@ enum PipelineParagraphGrouping {
                 gap = (b.u0 - a.u1) / w; ov = (min(a.v1, b.v1) - max(a.v0, b.v0)) / max(1, min(a.v1 - a.v0, b.v1 - b.v0))
                 head = abs(b.v0 - a.v0) / w
             }
-            // A line several times thicker than its partner and than the page's lines is detector art (an SFX box):
-            // no GT paragraph mixes lines over 2.72x apart. Unless both sit in one RF text box and one RF balloon, neither
+            // A line over twice as thick as its partner and than the page's lines is detector art or a shout (an SFX box,
+            // big わわい beside a balloon's columns): no GT paragraph of the 830 pages mixes such lines. Unless both sit in one RF text box and one RF balloon, neither
             // junk: there the thick line is columns the detector boxed as one (page 0314: three columns read as one 79 px line).
             let sameBox = a.textBox != nil && a.textBox == b.textBox && a.balloon != nil && a.balloon == b.balloon && !a.junk && !b.junk
-            if wr > 3, max(a.relative, b.relative) > 2, !sameBox { continue }
+            if wr > 2, max(a.relative, b.relative) > 2, !sameBox { continue }
             let rankI = c.kind == .next ? gap - outGap[c.i] : 0, rankJ = c.kind == .next ? gap - inGap[c.j] : 0
             let regionsDiffer = !a.regions.isEmpty && !b.regions.isEmpty && a.regions.isDisjoint(with: b.regions)
             let isFallback = fallback.contains(Pair(i: c.i, j: c.j))

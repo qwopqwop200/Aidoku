@@ -30,6 +30,15 @@ enum PipelineLineAssembly {
     static let gateNesting: CGFloat = 1
     static let gateAspect: CGFloat = 4
 
+    /// Paragraph break (`paragraphBreak`): two paragraphs set side by side and offset share one column, so the
+    /// last column of one and the first of the other are collinear. Distances in units of the pair's thinner
+    /// thickness: neighbours count within `breakReach` across, a column starts level with the later piece within
+    /// `breakLevel`, that column is at most `breakNear` away, and both pieces are at least `breakLength` long.
+    static let breakReach: CGFloat = 1.2
+    static let breakLevel: CGFloat = 1.5
+    static let breakNear: CGFloat = 0.8
+    static let breakLength: CGFloat = 2
+
     /// Logistic pair model (Resources/Translation/PipelineLineJoin.json, fit on TRAIN pages against GT line labels by
     /// Scripts/pipeline/tools/retrain/assembly/train.py): standardized features in `features` order, joined while
     /// the pair probability is at least `threshold`.
@@ -53,14 +62,16 @@ enum PipelineLineAssembly {
         let texts = layout.filter { $0.kind == .text && $0.score >= textMinimumScore }.map(\.bounds)
         // A merge keeps the lower id; admissible pairs are cached and only the merged item's are
         // rescored, giving the quadratic rescan's (1 - p, i, j) choice.
-        var items = lines.map {
-            Item(line: $0, owner: owner($0.bounds, balloons),
-                 flags: [$0.vertical], scores: [Double($0.detectionScore)])
+        var items = lines.enumerated().map { index, line in
+            Item(line: line, owner: owner(line.bounds, balloons),
+                 flags: [line.vertical], scores: [Double(line.detectionScore)], members: [index])
         }
+        let fragments = lines.map(\.bounds)
         var alive = [Bool](repeating: true, count: items.count)
         var pairs: [Pair] = []
         func admissible(_ i: Int, _ j: Int) -> Pair? {
-            guard let p = probability(model, items[i], items[j], balloons, texts), p >= model.threshold else { return nil }
+            guard let (p, vertical) = probability(model, items[i], items[j], balloons, texts), p >= model.threshold,
+                  !paragraphBreak(items[i], items[j], vertical: vertical, fragments: fragments) else { return nil }
             return Pair(gap: 1 - p, i: i, j: j)
         }
         for i in items.indices {
@@ -78,7 +89,7 @@ enum PipelineLineAssembly {
             merged.vertical = box.height >= box.width
             merged.detectionScore = max(a.line.detectionScore, b.line.detectionScore)
             items[best.i] = Item(line: merged, owner: owner(box, balloons),
-                                 flags: a.flags + b.flags, scores: a.scores + b.scores)
+                                 flags: a.flags + b.flags, scores: a.scores + b.scores, members: a.members + b.members)
             alive[best.j] = false
             pairs.removeAll { $0.i == best.i || $0.j == best.i || $0.i == best.j || $0.j == best.j }
             for other in items.indices where alive[other] && other != best.i {
@@ -104,16 +115,57 @@ enum PipelineLineAssembly {
         /// Detector `vertical` flags and scores of the fragments joined so far.
         var flags: [Bool]
         var scores: [Double]
+        /// Indices of the input fragments joined so far.
+        var members: [Int]
     }
 
-    /// Join probability of `a` (lower id) and `b`, nil outside the candidate gate.
+    /// Join probability of `a` (lower id) and `b` and the gate axis (vertical), nil outside the candidate gate.
     private static func probability(_ model: Model, _ a: Item, _ b: Item, _ balloons: [CGRect],
-                                    _ texts: [CGRect]) -> Double? {
+                                    _ texts: [CGRect]) -> (Double, Bool)? {
         guard let f = features(a, b, balloons, texts) else { return nil }
         var z = 0.0
         for k in f.indices { z += (f[k] - model.mean[k]) / model.scale[k] * model.weights[k] }
         z += model.bias
-        return 1 / (1 + exp(-z))
+        return (1 / (1 + exp(-z)), f[0] == 1)
+    }
+
+    /// True when `x` and `y` are the last column of one paragraph and the first of another set beside it and
+    /// offset (a staircase): on one side a neighbouring column starts level with the later piece and nothing sits
+    /// beside the earlier piece, and on the other side nothing sits beside the later piece. Neighbours are the
+    /// other input `fragments` (any orientation) within `breakReach` across the pair.
+    private static func paragraphBreak(_ x: Item, _ y: Item, vertical v: Bool, fragments: [CGRect]) -> Bool {
+        func start(_ r: CGRect) -> CGFloat { v ? r.minY : r.minX }
+        func end(_ r: CGRect) -> CGFloat { v ? r.maxY : r.maxX }
+        func low(_ r: CGRect) -> CGFloat { v ? r.minX : r.minY }
+        func high(_ r: CGRect) -> CGFloat { v ? r.maxX : r.maxY }
+        let a = x.line.bounds, b = y.line.bounds
+        let (u, l) = start(a) <= start(b) ? (a, b) : (b, a)
+        let t = min(high(u) - low(u), high(l) - low(l))
+        guard t > 0 else { return false }
+        let lo = min(low(u), low(l)), hi = max(high(u), high(l))
+        let members = Set(x.members + y.members)
+        var sides: [[(distance: CGFloat, box: CGRect)]] = [[], []]
+        for (index, box) in fragments.enumerated() where !members.contains(index) {
+            if high(box) > lo && low(box) < hi { continue }
+            let before = high(box) <= lo
+            let distance = (before ? lo - high(box) : low(box) - hi) / t
+            if distance <= breakReach { sides[before ? 0 : 1].append((distance, box)) }
+        }
+        func occupied(_ side: [(distance: CGFloat, box: CGRect)], _ from: CGFloat, _ to: CGFloat) -> Bool {
+            side.contains { min(end($0.box), to) - max(start($0.box), from) > 0 }
+        }
+        for s in 0..<2 {
+            let near = sides[s], far = sides[1 - s]
+            let level = near.filter {
+                let thickness = high($0.box) - low($0.box)
+                return abs(start($0.box) - start(l)) <= breakLevel * t && thickness > 0
+                    && max(thickness, t) <= maximumRatio * min(thickness, t)
+            }
+            guard let closest = level.map(\.distance).min(),
+                  !occupied(near, start(u), end(u)), !occupied(far, start(l), end(l)) else { continue }
+            return closest <= breakNear && min(end(u) - start(u), end(l) - start(l)) / t >= breakLength
+        }
+        return false
     }
 
     /// Pair geometry on one axis: thicknesses, lengths, cross overlap and along gap.

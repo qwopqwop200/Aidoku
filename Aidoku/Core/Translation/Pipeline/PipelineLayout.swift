@@ -36,9 +36,25 @@ enum PipelineLayout {
     /// How far past a detected balloon's outline a `widen` re-wrap may reach, in em.
     static let balloonOverflow: CGFloat = 0.25
     /// Fit-search cap relative to the source lettering size (`layoutBalloonCap`, 1.35x, in a balloon).
-    static func capRatio(_ block: PipelineBlock) -> CGFloat {
-        block.balloon == nil ? 1 : PipelineTuning.current.layoutBalloonCap
+    static func capRatio(_ block: PipelineBlock, pageWidth: CGFloat) -> CGFloat {
+        block.balloon == nil || isShout(block, pageWidth: pageWidth) ? 1 : PipelineTuning.current.layoutBalloonCap
     }
+    /// A short cry lettered at `shoutSize` of the page width or more, in no balloon S4b found: already big, it keeps its
+    /// source size (phone page 001-069: three ぶち♡ at 130 px grew to 176 px in a wide RF region; 830: 4 blocks on 3 pages).
+    static func isShout(_ block: PipelineBlock, pageWidth: CGFloat) -> Bool {
+        block.detectedBalloon == nil && pageWidth > 0 && sourcePixels(block) >= shoutSize * pageWidth
+            && block.sourceText.filter { !$0.isWhitespace }.count <= shoutLength
+    }
+    static let shoutSize: CGFloat = 0.05
+    static let shoutLength = 4
+    /// One line over `thinLines` x thinner than its size estimate: small lettering (a whisper) read at its neighbours'
+    /// size. It sets alone, outside every family (phone page 001-063: a 29 px column read at 45 px held the page's
+    /// balloons at 24 px instead of 48.5).
+    static func isThin(_ block: PipelineBlock) -> Bool {
+        guard block.lines.count == 1, let line = block.lines.first, let size = block.style?.fontPixels else { return false }
+        return size > thinLines * (block.vertical ? line.bounds.width : line.bounds.height)
+    }
+    static let thinLines: CGFloat = 1.5
     /// A page-wide white ground S4b saw no balloon in is a panel, not a balloon (page 0392: a title over a 1000 px wide
     /// framed picture grew to 1.35x and ran its second row over the art).
     static func isPanel(_ block: PipelineBlock, page: CGRect) -> Bool {
@@ -225,7 +241,7 @@ enum PipelineLayout {
         let plain = settle(blocks, pageSize: pageSize, hold: hold)
         let before = Dictionary(plain.map { ($0.blockID, $0) }, uniquingKeysWith: { a, _ in a })
         let paintable = blocks.filter(isPaintable)
-        let plan = PipelineCohort.plan(paintable, sources: paintable.map(sourcePixels), capRatio: { capRatio($0) }, floor: floorPixels)
+        let plan = PipelineCohort.plan(paintable, sources: paintable.map(sourcePixels), capRatio: { capRatio($0, pageWidth: pageSize.width) }, floor: floorPixels, alone: isThin)
         var lastStep: [Int: CGFloat] = [:]
         for cohort in plan.cohorts { for member in cohort { lastStep[paintable[member].id] = (plan.caps[member] * PipelineCohort.steps.last! * 4).rounded(.down) / 4 } }
         var widened = blocks
@@ -377,7 +393,7 @@ enum PipelineLayout {
            let low = misread.compactMap({ paintable[$0].lines.first?.bounds.width }).min() {
             for index in misread { sourceSizes[index] = low / 1.2 }
         }
-        var plan = PipelineCohort.plan(paintable, sources: sourceSizes, capRatio: { capRatio($0) }, floor: floorPixels)
+        var plan = PipelineCohort.plan(paintable, sources: sourceSizes, capRatio: { capRatio($0, pageWidth: pageSize.width) }, floor: floorPixels, alone: isThin)
         ids = plan.cohorts.map { $0.map { paintable[$0].id } }
         // Shaped once per block; family re-fits reuse it.
         var texts = paintable.map(measured)
