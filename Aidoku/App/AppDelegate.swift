@@ -200,6 +200,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             $0.dataLoader = dataLoader
             $0.dataCachePolicy = .storeOriginalData
             $0.isStoringPreviewsInMemoryCache = false
+            // Nuke loads 6 images and decodes one at a time; a grid of covers or a reader prefetch waits on both.
+            $0.dataLoadingQueue = TaskQueue(maxConcurrentOperationCount: 12)
+            $0.imageDecodingQueue = TaskQueue(maxConcurrentOperationCount: 3)
         }
 
         ImagePipeline.shared = pipeline

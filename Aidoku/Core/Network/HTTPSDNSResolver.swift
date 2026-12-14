@@ -97,36 +97,44 @@ actor HTTPSDNSResolver {
         }
     }
 
+    /// Asks both servers at once and takes the first good answer: on a phone network 1.1.1.1 sat until the 5 s
+    /// request timeout while 1.0.0.1 answered at once, so asking in turn cost every bypassed host 5 s.
     private static func query(host: String, type: String, session: URLSession) async throws -> Response {
-        var failure: Error = URLError(.cannotFindHost)
-        for server in ["1.1.1.1", "1.0.0.1"] {
-            try Task.checkCancellation()
-            var components = URLComponents()
-            components.scheme = "https"; components.host = server; components.path = "/dns-query"
-            components.queryItems = [.init(name: "name", value: host), .init(name: "type", value: type)]
-            guard let url = components.url else { throw URLError(.badURL) }
-            var request = URLRequest(url: url)
-            request.setValue("application/dns-json", forHTTPHeaderField: "Accept")
-            do {
-                let (bytes, response) = try await session.bytes(for: request)
-                let transfer = bytes.task
-                defer { transfer.cancel() }
-                guard (response as? HTTPURLResponse)?.statusCode == 200,
-                      response.expectedContentLength <= 65_536 else { throw URLError(.badServerResponse) }
-                let data = try await withTaskCancellationHandler {
-                    var data = Data()
-                    for try await byte in bytes {
-                        guard data.count < 65_536 else { throw URLError(.dataLengthExceedsMaximum) }
-                        data.append(byte)
-                    }
-                    try Task.checkCancellation()
-                    return data
-                } onCancel: { transfer.cancel() }
-                let result = try JSONDecoder().decode(Response.self, from: data)
-                guard result.Status == 0, result.TC != true else { throw URLError(.cannotFindHost) }
-                return result
-            } catch is CancellationError { throw CancellationError() } catch { failure = error }
+        try await withThrowingTaskGroup(of: Response?.self) { group in
+            for server in ["1.1.1.1", "1.0.0.1"] {
+                group.addTask { try? await query(host: host, type: type, server: server, session: session) }
+            }
+            for try await result in group {
+                if let result { group.cancelAll(); return result }
+            }
+            throw URLError(.cannotFindHost)
         }
-        throw failure
+    }
+
+    private static func query(host: String, type: String, server: String, session: URLSession) async throws -> Response {
+        try Task.checkCancellation()
+        var components = URLComponents()
+        components.scheme = "https"; components.host = server; components.path = "/dns-query"
+        components.queryItems = [.init(name: "name", value: host), .init(name: "type", value: type)]
+        guard let url = components.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.setValue("application/dns-json", forHTTPHeaderField: "Accept")
+        let (bytes, response) = try await session.bytes(for: request)
+        let transfer = bytes.task
+        defer { transfer.cancel() }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              response.expectedContentLength <= 65_536 else { throw URLError(.badServerResponse) }
+        let data = try await withTaskCancellationHandler {
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < 65_536 else { throw URLError(.dataLengthExceedsMaximum) }
+                data.append(byte)
+            }
+            try Task.checkCancellation()
+            return data
+        } onCancel: { transfer.cancel() }
+        let result = try JSONDecoder().decode(Response.self, from: data)
+        guard result.Status == 0, result.TC != true else { throw URLError(.cannotFindHost) }
+        return result
     }
 }
