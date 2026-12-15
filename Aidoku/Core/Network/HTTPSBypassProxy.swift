@@ -235,7 +235,7 @@ private extension HTTPSBypassProxy {
             let octets = Array(portBytes)
             guard let port = NWEndpoint.Port(rawValue: UInt16(octets[0]) * 256 + UInt16(octets[1])) else { reject(); return }
             if !host.contains(".") || host.lowercased().hasSuffix(".local") || IPv4Address(host) != nil || IPv6Address(host) != nil {
-                open(addresses: [host], port: port)
+                open(addresses: Self.routable([host]), port: port)
                 return
             }
             resolution = Task { [weak self] in
@@ -245,13 +245,42 @@ private extension HTTPSBypassProxy {
                     self.queue.async {
                         guard !self.finished else { return }
                         self.lastActivity = ProcessInfo.processInfo.systemUptime
-                        self.open(addresses: Array(addresses.prefix(6)), port: port)
+                        self.open(addresses: Self.routable(Array(addresses.prefix(6))), port: port)
                     }
                 } catch {
                     guard let self else { return }
                     self.queue.async { if !self.finished { self.reject() } }
                 }
             }
+        }
+
+        /// DoH may return only IPv4 addresses. On an IPv6-only network (NAT64, common on mobile data) a
+        /// literal IPv4 address fails with "network is down", so let the system synthesize its IPv6 form.
+        static func routable(_ addresses: [String]) -> [String] {
+            var hints = addrinfo()
+            hints.ai_family = AF_UNSPEC
+            hints.ai_socktype = SOCK_STREAM
+            hints.ai_flags = AI_DEFAULT
+            var result: [String] = []
+            for address in addresses {
+                guard IPv4Address(address) != nil else { result.append(address); continue }
+                var info: UnsafeMutablePointer<addrinfo>?
+                guard getaddrinfo(address, "443", &hints, &info) == 0, let first = info else { result.append(address); continue }
+                defer { freeaddrinfo(first) }
+                var mapped: [String] = []
+                var cursor: UnsafeMutablePointer<addrinfo>? = first
+                while let entry = cursor {
+                    var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    if getnameinfo(entry.pointee.ai_addr, entry.pointee.ai_addrlen, &buffer, socklen_t(buffer.count),
+                                   nil, 0, NI_NUMERICHOST) == 0 {
+                        let name = String(cString: buffer)
+                        if !mapped.contains(name) { mapped.append(name) }
+                    }
+                    cursor = entry.pointee.ai_next
+                }
+                result.append(contentsOf: mapped.isEmpty ? [address] : mapped)
+            }
+            return result
         }
 
         func open(addresses: [String], port: NWEndpoint.Port) {
