@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Nuke
+import UIKit
 import WebKit
 
 /// Shared by source interpreters, page images, downloads and source web views.
@@ -21,7 +22,15 @@ actor SourceNetwork {
         return DataLoader(configuration: config)
     }()
 
+    init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { _ in
+            Task { await SourceNetwork.shared.revive() }
+        }
+    }
+
     deinit { proxy.stop(); proxiedSession?.invalidateAndCancel() }
+
+    private func revive() { if startup != nil { proxy.revive() } }
 
     nonisolated static var isEnabled: Bool {
         if #available(iOS 17.0, *) { return UserDefaults.standard.bool(forKey: enabledKey) }

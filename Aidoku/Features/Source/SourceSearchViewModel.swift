@@ -25,7 +25,7 @@ class SourceSearchViewModel: ObservableObject {
 
     private var currentSearch: String?
     private var generation = 0
-    private var loadingSearch = false
+    @Published private(set) var loadingSearch = false
     private var searchIsDebouncing = false
     private var searchTask: Task<(), Never>?
     private var loadMoreTask: Task<(), Never>?

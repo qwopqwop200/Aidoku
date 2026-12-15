@@ -34,6 +34,9 @@ class SourceSearchViewController: MangaCollectionViewController {
         set { viewModel.bookmarkedItems = newValue }
     }
 
+    /// Shown while a new search replaces the results, so old results are not mistaken for the answer.
+    private let searchingIndicator = UIActivityIndicatorView(style: .medium)
+
     init(source: AidokuRunner.Source) {
         self.viewModel = .init(source: source)
         super.init()
@@ -55,6 +58,23 @@ class SourceSearchViewController: MangaCollectionViewController {
 
     override func observe() {
         super.observe()
+
+        searchingIndicator.hidesWhenStopped = true
+        searchingIndicator.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(searchingIndicator)
+        NSLayoutConstraint.activate([
+            searchingIndicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            searchingIndicator.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12)
+        ])
+        viewModel.$loadingSearch
+            .combineLatest(viewModel.$loadingInitial)
+            .sink { [weak self] searching, initial in
+                guard let self else { return }
+                let show = searching && !initial && !(self.collectionView.refreshControl?.isRefreshing ?? false)
+                if show { self.searchingIndicator.startAnimating() } else { self.searchingIndicator.stopAnimating() }
+                UIView.animate(withDuration: 0.15) { self.collectionView.alpha = show ? 0.4 : 1 }
+            }
+            .store(in: &cancellables)
 
         viewModel.$loadingInitial
             .sink { [weak self] loading in

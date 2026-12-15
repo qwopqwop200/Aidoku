@@ -70,6 +70,34 @@ final class HTTPSBypassProxy: @unchecked Sendable {
 
     func stop() { queue.async { self.stopped = true; self.stopOnQueue() } }
 
+    /// iOS can take the listening socket of a suspended app without reporting a failure, leaving every proxied
+    /// session pointed at a dead port. Connect to it once; if nothing answers, listen on the same port again.
+    func revive() {
+        queue.async {
+            guard let endpoint = self.endpoint, !self.stopped else { return }
+            let probe = NWConnection(to: endpoint, using: .tcp)
+            var settled = false
+            let settle: (Bool) -> Void = { [weak self] alive in
+                guard !settled else { return }
+                settled = true
+                probe.stateUpdateHandler = nil
+                probe.cancel()
+                guard !alive, let self, self.endpoint == endpoint else { return }
+                self.stopOnQueue()
+                Task { _ = try? await self.start() }
+            }
+            probe.stateUpdateHandler = { state in
+                switch state {
+                    case .ready: settle(true)
+                    case .failed, .waiting: settle(false)
+                    default: break
+                }
+            }
+            probe.start(queue: self.queue)
+            self.queue.asyncAfter(deadline: .now() + 2) { settle(false) }
+        }
+    }
+
     func fragmentCount() async -> Int {
         await withCheckedContinuation { continuation in queue.async { continuation.resume(returning: self.fragmentedConnections) } }
     }
