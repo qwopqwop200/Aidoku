@@ -15,12 +15,32 @@ struct SearchSuggestionConfiguration: Decodable, Sendable {
         var namespaceField: String?
         var limitField: String?
         var limit: Int?
+        /// Sends a typed namespace inside the query field as `namespace + separator + term`.
+        var namespaceSeparator: String?
+        /// Constant fields sent with every request, such as an API method name.
+        var fields: [String: String]?
+    }
+
+    /// One key, or keys tried in order until one holds a string.
+    struct FieldKeys: Decodable, Sendable {
+        let keys: [String]
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            keys = try (try? container.decode([String].self)) ?? [container.decode(String.self)]
+        }
+
+        func value(in row: [String: Any]) -> String? {
+            keys.lazy.compactMap { row[$0] as? String }.first
+        }
     }
 
     struct ObjectFields: Decodable, Sendable {
-        let text: String
-        var namespace: String?
+        let text: FieldKeys
+        var namespace: FieldKeys?
         var count: String?
+        /// Dot-separated path to the rows; rows may be an array or an object keyed by id.
+        var rows: String?
     }
 
     let urlTemplate: String
@@ -37,6 +57,8 @@ struct SearchSuggestionConfiguration: Decodable, Sendable {
     var requestNamespaceMappings: [String: String]?
     var responseNamespaceMappings: [String: String]?
     var quoteTokens: Bool?
+    /// Appended to an inserted token value (inside quotes) and removed when a token is read back.
+    var tokenSuffix: String?
     var hideCounts: Bool?
     var jsonRequestBody: JSONRequestBody?
     var objectFields: ObjectFields?
@@ -90,9 +112,13 @@ struct SearchSuggestionConfiguration: Decodable, Sendable {
             request.setValue(value, forHTTPHeaderField: key)
         }
         if let body = jsonRequestBody {
-            var values: [String: Any] = [:]
-            if !term.isEmpty { values[body.queryField] = term }
-            if let field = body.namespaceField, !namespace.isEmpty { values[field] = namespace }
+            var values: [String: Any] = body.fields ?? [:]
+            if let separator = body.namespaceSeparator {
+                if !term.isEmpty { values[body.queryField] = namespace.isEmpty ? term : namespace + separator + term }
+            } else {
+                if !term.isEmpty { values[body.queryField] = term }
+                if let field = body.namespaceField, !namespace.isEmpty { values[field] = namespace }
+            }
             if let field = body.limitField { values[field] = max(1, min(50, body.limit ?? 10)) }
             guard let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return nil }
             request.httpMethod = "POST"

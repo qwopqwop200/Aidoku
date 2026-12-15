@@ -16,10 +16,12 @@ struct SearchSuggestionQuery: Equatable, Sendable {
     let tokenMode: Bool
     let spaceReplacement: String
     let quoteTokens: Bool
+    let tokenSuffix: String
 
     init?(text: String, selection: NSRange, configuration: SearchSuggestionConfiguration) {
         guard let selectionRange = Range(selection, in: text) else { return nil }
         quoteTokens = configuration.quoteTokens == true
+        tokenSuffix = configuration.tokenSuffix ?? ""
         tokenMode = configuration.queryMode == .token
         spaceReplacement = configuration.tokenSpaceReplacement ?? "_"
         self.text = text
@@ -69,6 +71,7 @@ struct SearchSuggestionQuery: Equatable, Sendable {
                 fragment = fragment.replacingOccurrences(of: "\\\"", with: "\"")
                     .replacingOccurrences(of: "\\\\", with: "\\")
             }
+            if !tokenSuffix.isEmpty && fragment.hasSuffix(tokenSuffix) { fragment.removeLast(tokenSuffix.count) }
             term = spaceReplacement.isEmpty ? fragment : fragment.replacingOccurrences(of: spaceReplacement, with: " ")
         } else {
             range = NSRange(text.startIndex..<text.endIndex, in: text)
@@ -84,6 +87,7 @@ struct SearchSuggestionQuery: Equatable, Sendable {
         guard let editRange = Range(range, in: text) else { return nil }
         var completion = suggestion.text
         if tokenMode {
+            completion += tokenSuffix
             if quoteTokens {
                 completion = completion.replacingOccurrences(of: "\\", with: "\\\\")
                     .replacingOccurrences(of: "\"", with: "\\\"")

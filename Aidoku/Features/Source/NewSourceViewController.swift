@@ -33,9 +33,9 @@ class NewSourceViewController: UIViewController {
 
     private lazy var searchViewController = SourceSearchViewController(source: source)
     private lazy var suggestionConfiguration = SearchSuggestionConfiguration.load(sourceURL: source.url)
-    private lazy var suggestionsViewController: SearchSuggestionsViewController? = {
+    private lazy var suggestionBar: SearchSuggestionBar? = {
         guard let configuration = suggestionConfiguration else { return nil }
-        let controller = SearchSuggestionsViewController(viewModel: .init(configuration: configuration))
+        let controller = SearchSuggestionBar(viewModel: .init(configuration: configuration))
         controller.onSelect = { [weak self] query, suggestion in
             self?.applySearchSuggestion(suggestion, to: query)
         }
@@ -347,7 +347,7 @@ class NewSourceViewController: UIViewController {
             view.addSubview(importHostingController.view)
             importHostingController.didMove(toParent: self)
         }
-        suggestionsViewController?.attach(to: self)
+        suggestionBar?.attach(to: searchController.searchBar.searchTextField)
     }
 
     private func constrain() {
@@ -410,7 +410,7 @@ class NewSourceViewController: UIViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        suggestionsViewController?.viewModel.dismiss()
+        suggestionBar?.viewModel.dismiss()
     }
 }
 
@@ -532,6 +532,9 @@ extension NewSourceViewController {
 
         searchController.searchBar.showsScopeBar = false
 
+        // the navigation bar grows back without animation, so keep the page hidden until it has settled
+        mainHostingController.view.alpha = 0
+
         UIView.animate(withDuration: 0.1) {
             // fade out search content
             self.searchViewController.view.alpha = 0
@@ -546,7 +549,8 @@ extension NewSourceViewController {
             // hide original search bar
             self.setSearchBarHidden(true)
 
-            // show listings header
+            // show listings header once the navigation bar has moved back, so it never covers the large title
+            self.listingHeaderController.view.alpha = 0
             self.listingHeaderController.view.isHidden = false
 
             // hide search filters
@@ -588,11 +592,28 @@ extension NewSourceViewController {
 
                 self.constrain()
 
+                self.whenNavigationBarSettles {
+                    UIView.animate(withDuration: 0.15) {
+                        self.listingHeaderController.view.alpha = 1
+                        self.mainHostingController.view.alpha = 1
+                    }
+                }
+
                 // show shadow line
                 if let originalNavbarAppearance = self.originalNavbarAppearance {
                     self.navigationController?.navigationBar.standardAppearance = originalNavbarAppearance
                 }
             }
+        }
+    }
+
+    /// Runs `body` once the navigation bar has stopped growing back after search (its timing varies by device).
+    private func whenNavigationBarSettles(frames: Int = 0, last: CGFloat = -1, stable: Int = 0, _ body: @escaping () -> Void) {
+        let bottom = (navigationController?.navigationBar.frame.maxY ?? 0) + view.safeAreaInsets.top
+        let stable = bottom == last ? stable + 1 : 0
+        guard (stable < 6 || frames < 15), frames < 90 else { return body() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
+            self?.whenNavigationBarSettles(frames: frames + 1, last: bottom, stable: stable, body)
         }
     }
 
@@ -781,7 +802,7 @@ extension NewSourceViewController {
     }
 
     private func updateSearchSuggestions() {
-        guard let controller = suggestionsViewController else { return }
+        guard let controller = suggestionBar else { return }
         let field = searchController.searchBar.searchTextField
         guard field.isFirstResponder, field.markedTextRange == nil, let selection = searchSelection() else {
             controller.viewModel.dismiss()
@@ -829,12 +850,12 @@ extension NewSourceViewController: UISearchBarDelegate {
     }
 
     func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
-        suggestionsViewController?.viewModel.dismiss()
+        suggestionBar?.viewModel.dismiss()
         searchViewController.searchBarSearchButtonClicked(searchBar)
     }
 
     func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
-        suggestionsViewController?.viewModel.dismiss()
+        suggestionBar?.viewModel.dismiss()
         searchViewController.searchBarCancelButtonClicked(searchBar)
         searchText = ""
         // dismiss search view
@@ -848,6 +869,6 @@ extension NewSourceViewController: UISearchBarDelegate {
     }
 
     func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
-        suggestionsViewController?.viewModel.dismiss()
+        suggestionBar?.viewModel.dismiss()
     }
 }

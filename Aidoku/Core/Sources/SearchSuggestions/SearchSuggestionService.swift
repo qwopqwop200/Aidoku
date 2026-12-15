@@ -65,14 +65,26 @@ actor SearchSuggestionService {
         switch format {
         case .objects:
             if let fields = objectFields {
-                guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                var root = try JSONSerialization.jsonObject(with: data)
+                for key in fields.rows?.split(separator: ".") ?? [] {
+                    guard let child = (root as? [String: Any])?[String(key)] else { throw URLError(.cannotParseResponse) }
+                    root = child
+                }
+                let rows: [[String: Any]]
+                if let array = root as? [[String: Any]] {
+                    rows = array
+                } else if let object = root as? [String: Any] {
+                    // JSON object order is not kept, so order rows by id for a stable list.
+                    rows = object.sorted { $0.key.compare($1.key, options: .numeric) == .orderedAscending }
+                        .compactMap { $0.value as? [String: Any] }
+                } else {
                     throw URLError(.cannotParseResponse)
                 }
                 entries = rows.compactMap { row in
-                    guard let text = row[fields.text] as? String else { return nil }
+                    guard let text = fields.text.value(in: row) else { return nil }
                     return .init(
                         text: text,
-                        namespace: fields.namespace.flatMap { row[$0] as? String },
+                        namespace: fields.namespace?.value(in: row),
                         count: fields.count.flatMap { row[$0] as? Int }
                     )
                 }
@@ -118,30 +130,45 @@ actor SearchSuggestionService {
 
 /// Keep source networking preferences while isolating suggestion cookies and cache.
 actor SearchSuggestionHTTPClient {
-    private var session: URLSession?
-    private var bypass: Bool?
+    private var sessions: [Bool: URLSession] = [:]
     private var generation = 0
 
-    deinit { session?.invalidateAndCancel() }
+    deinit { sessions.values.forEach { $0.invalidateAndCancel() } }
 
+    private func session(proxied: Bool) async throws -> URLSession {
+        let current = await SourceNetwork.shared.proxyGeneration
+        if generation != current {
+            sessions.values.forEach { $0.finishTasksAndInvalidate() }
+            sessions = [:]
+            generation = current
+        }
+        if let session = sessions[proxied] { return session }
+        let settings = URLSessionConfiguration.ephemeral
+        settings.httpCookieStorage = nil
+        settings.httpShouldSetCookies = false
+        settings.urlCache = nil
+        let config = try await SourceNetwork.shared.configuration(settings, bypass: proxied)
+        // A second request may have created the session while configuration awaited.
+        if let session = sessions[proxied], generation == current { return session }
+        let session = URLSession(configuration: config)
+        sessions[proxied] = session
+        return session
+    }
+
+    /// Like source requests: direct first unless the host is known to be blocked, then through the bypass relay.
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         let enabled = SourceNetwork.isEnabled
-        let current = await SourceNetwork.shared.proxyGeneration
-        if session == nil || bypass != enabled || generation != current {
-            let settings = URLSessionConfiguration.ephemeral
-            settings.httpCookieStorage = nil
-            settings.httpShouldSetCookies = false
-            settings.urlCache = nil
-            let config = try await SourceNetwork.shared.configuration(settings, bypass: enabled)
-            // A second request may have created the session while configuration awaited.
-            if session == nil || bypass != enabled || generation != current {
-                session?.finishTasksAndInvalidate()
-                session = URLSession(configuration: config)
-                bypass = enabled
-                generation = current
-            }
+        let direct = await SourceNetwork.shared.direct(request.url)
+        do {
+            return try await read(request, session: session(proxied: enabled && !direct))
+        } catch where enabled && direct && SourceNetwork.suggestsBlocking(error) {
+            try Task.checkCancellation()
+            await SourceNetwork.shared.markBlocked(request.url)
+            return try await read(request, session: session(proxied: true))
         }
-        guard let session else { throw URLError(.unknown) }
+    }
+
+    private func read(_ request: URLRequest, session: URLSession) async throws -> (Data, URLResponse) {
         do {
             return try await SourceResponseBody.read(request, session: session) { response in
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .headersOnly }
