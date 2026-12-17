@@ -202,10 +202,11 @@ final class ReaderTranslationCoordinator {
         failureNotice = nil
     }
 
-    /// The waiting pill names the least advanced visible page still translating.
+    /// The waiting pill names the least advanced visible page still translating, or shows a quiet error mark on failure.
     private func updateStatus() {
         let stage = isVisible ? owner?.translationVisiblePages.compactMap(\.waitingStage).min() : nil
-        if stage != nil, statusView.superview == nil, let host = owner?.viewIfLoaded {
+        let failed = isVisible && stage == nil && (owner?.translationVisiblePages.contains(where: \.hasFailedPipeline) ?? false)
+        if (stage != nil || failed), statusView.superview == nil, let host = owner?.viewIfLoaded {
             host.addSubview(statusView)
             statusView.translatesAutoresizingMaskIntoConstraints = false
             // Tucked into the screen's bottom trailing corner, level with the home indicator: below the page and the
@@ -220,55 +221,14 @@ final class ReaderTranslationCoordinator {
             let inset = host.safeAreaInsets.bottom
             statusBottom?.constant = -(inset > 0 ? min(inset / 2, 14) : 10)
         }
-        statusView.update(stage)
+        statusView.update(stage, failed: failed, failureMessage: button.accessibilityHint)
     }
 
     private func showFailureNotice(_ error: Error) {
-        guard isVisible, let host = owner?.viewIfLoaded, host.window != nil else { return }
+        guard isVisible else { return }
         dismissFailureNotice()
-        let notice = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
-        notice.accessibilityIdentifier = "reader.translation.failure"
-        notice.layer.cornerRadius = 12
-        notice.clipsToBounds = true
-        let label = UILabel()
-        label.font = .preferredFont(forTextStyle: .footnote)
-        label.adjustsFontForContentSizeCategory = true
-        label.numberOfLines = 3
-        label.text = NSLocalizedString("TRANSLATION_TITLE") + ": " + error.localizedDescription
-        let retry = UIButton(type: .system)
-        retry.setTitle(NSLocalizedString("RETRY"), for: .normal)
-        retry.accessibilityIdentifier = "reader.translation.retry"
-        retry.setContentCompressionResistancePriority(.required, for: .horizontal)
-        retry.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            dismissFailureNotice()
-            button.accessibilityHint = nil
-            owner?.translationVisiblePages.forEach { $0.retryPipeline() }
-            visiblePagesDidChange()
-        }, for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [label, retry])
-        stack.spacing = 12
-        stack.alignment = .center
-        notice.contentView.addSubview(stack)
-        host.addSubview(notice)
-        notice.translatesAutoresizingMaskIntoConstraints = false
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            notice.leadingAnchor.constraint(equalTo: host.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            notice.trailingAnchor.constraint(equalTo: host.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            notice.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor, constant: 12),
-            stack.leadingAnchor.constraint(equalTo: notice.contentView.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: notice.contentView.trailingAnchor, constant: -12),
-            stack.topAnchor.constraint(equalTo: notice.contentView.topAnchor, constant: 8),
-            stack.bottomAnchor.constraint(equalTo: notice.contentView.bottomAnchor, constant: -8),
-            retry.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
-        ])
-        failureNotice = notice
-        UIAccessibility.post(notification: .announcement, argument: label.text)
-        failureNoticeTask = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
-            self?.dismissFailureNotice()
-        }
+        updateStatus()
+        UIAccessibility.post(notification: .announcement, argument: NSLocalizedString("TRANSLATION_TITLE") + ": " + error.localizedDescription)
     }
 
     func install() {

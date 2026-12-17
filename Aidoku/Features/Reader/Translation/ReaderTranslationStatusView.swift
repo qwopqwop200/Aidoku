@@ -21,7 +21,15 @@ final class ReaderTranslationStatusView: UIView {
 
     private let track = CAShapeLayer()
     private let ring = CAShapeLayer()
+    private let failureIcon: UIImageView = {
+        let view = UIImageView(image: UIImage(systemName: "exclamationmark.circle"))
+        view.tintColor = UIColor.systemRed.withAlphaComponent(0.45)
+        view.contentMode = .scaleAspectFit
+        view.isHidden = true
+        return view
+    }()
     private var shownStage: PipelinePageStage?
+    private var shownFailed = false
     private var wantsShown = false
     private var hideTask: Task<Void, Never>?
 
@@ -41,6 +49,7 @@ final class ReaderTranslationStatusView: UIView {
             self.layer.addSublayer(layer)
         }
         ring.strokeEnd = 0
+        addSubview(failureIcon)
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: Self.side),
             heightAnchor.constraint(equalToConstant: Self.side)
@@ -61,6 +70,7 @@ final class ReaderTranslationStatusView: UIView {
             layer.frame = bounds
             layer.path = path
         }
+        failureIcon.frame = bounds
     }
 
     static func text(_ stage: PipelinePageStage) -> String {
@@ -71,9 +81,32 @@ final class ReaderTranslationStatusView: UIView {
         }
     }
 
-    func update(_ stage: PipelinePageStage?) {
-        advance(to: stage)
-        present(stage != nil)
+    func update(_ stage: PipelinePageStage?, failed: Bool = false, failureMessage: String? = nil) {
+        if let stage {
+            shownFailed = false
+            failureIcon.isHidden = true
+            track.isHidden = false
+            ring.isHidden = false
+            advance(to: stage)
+            present(true)
+        } else if failed {
+            shownStage = nil
+            shownFailed = true
+            track.isHidden = true
+            ring.isHidden = true
+            failureIcon.isHidden = false
+            accessibilityLabel = failureMessage.map { NSLocalizedString("TRANSLATION_TITLE") + ": " + $0 } ?? NSLocalizedString("TRANSLATION_TITLE")
+            present(true)
+        } else {
+            if shownFailed {
+                shownFailed = false
+                failureIcon.isHidden = true
+                track.isHidden = false
+                ring.isHidden = false
+            }
+            advance(to: nil)
+            present(false)
+        }
     }
 
     /// A new stage jumps the ring to its start and creeps on; the end (nil) fills it. A new wait starts empty.

@@ -282,6 +282,7 @@ struct RemoteTranslationConfiguration: Hashable, Sendable {
     static let defaultInstructions = "Preserve tone, emphasis and vocal expression naturally."
 
     static let maximumTimeout: Double = 600
+    static let maximumRetryCount = 10
 
     let provider: RemoteTranslationProvider
     let apiProtocol: RemoteTranslationProtocol
@@ -294,6 +295,8 @@ struct RemoteTranslationConfiguration: Hashable, Sendable {
     var instructions = RemoteTranslationConfiguration.defaultInstructions
     var reasoningEffort = OpenAIReasoningEffort.modelDefault
     var timeout: TimeInterval = 60
+    /// Extra attempts after a failed or unusable reply; nil = automatic.
+    var retryCount: Int? = nil
     var maximumResponseBytes = 1024 * 1024
     /// Development-only; endpoint policy limits it to canonical loopback hosts.
     var allowsInsecureLocalhostForDevelopment = false
@@ -357,6 +360,9 @@ struct RemoteTranslationConfiguration: Hashable, Sendable {
         }
         guard (1...Self.maximumTimeout).contains(timeout) else {
             throw RemoteTranslationError.invalidConfiguration("timeout must be between 1 and 600 seconds")
+        }
+        if let retryCount, !(0...Self.maximumRetryCount).contains(retryCount) {
+            throw RemoteTranslationError.invalidConfiguration("retry count must be between 0 and \(Self.maximumRetryCount)")
         }
         guard (4 * 1024...4 * 1024 * 1024).contains(maximumResponseBytes) else {
             throw RemoteTranslationError.invalidConfiguration("response limit is outside the supported range")

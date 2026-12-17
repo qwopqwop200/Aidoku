@@ -920,6 +920,7 @@
 "TRANSLATION_REPETITION_PENALTY" = "Repetition Penalty";
 "TRANSLATION_NOT_SENT" = "Not sent";
 "TRANSLATION_TIMEOUT" = "Timeout (s)";
+"TRANSLATION_RETRY_COUNT" = "Retry Count";
 "TRANSLATION_AUTO" = "Auto";
 "TRANSLATION_EXTRA_HEADERS" = "Extra Headers";
 "TRANSLATION_EXTRA_HEADERS_PLACEHOLDER" = "Name: value (one per line)";

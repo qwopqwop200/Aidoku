@@ -122,6 +122,35 @@ struct TranslationHTTPCodecTests {
         #expect(other.requestOptionsIdentity != nil)
     }
 
+    @Test func retryCountOptionPersistsAndValidatesWithoutInvalidatingCache() throws {
+        let defaults = try #require(UserDefaults(suiteName: "TranslationHTTPCodecTests-\(UUID())"))
+        var settings = ReaderTranslationSettings(defaults: defaults)
+        settings.custom.model = "primary"
+        settings.custom.fallbackModel = "fallback"
+        #expect(settings.configuration.retryCount == 0)
+        #expect(settings.fallbackConfiguration?.retryCount == 0)
+        var primaryOptions = ReaderTranslationRequestOptions()
+        primaryOptions.retryCount = 2
+        var fallbackOptions = ReaderTranslationRequestOptions()
+        fallbackOptions.retryCount = 3
+        settings.custom.options = primaryOptions
+        settings.custom.fallbackOptions = fallbackOptions
+        try settings.autosave(defaults: defaults)
+
+        let reloaded = ReaderTranslationSettings(defaults: defaults)
+        #expect(reloaded.configuration.retryCount == 2)
+        #expect(reloaded.fallbackConfiguration?.retryCount == 3)
+        #expect(reloaded.configuration.requestOptionsIdentity == nil)
+        _ = try reloaded.configuration.validatedEndpoint()
+        _ = try reloaded.fallbackConfiguration?.validatedEndpoint()
+
+        var invalid = reloaded.configuration
+        invalid.retryCount = -1
+        #expect(throws: RemoteTranslationError.self) { _ = try invalid.validatedEndpoint() }
+        invalid.retryCount = RemoteTranslationConfiguration.maximumRetryCount + 1
+        #expect(throws: RemoteTranslationError.self) { _ = try invalid.validatedEndpoint() }
+    }
+
     @Test func providerNamesAreLoggedOnlyWhenShortAndPlain() {
         #expect(TranslationHTTPCodec.plainProviderName("DeepInfra") == "DeepInfra")
         #expect(TranslationHTTPCodec.plainProviderName("Google AI Studio") == "Google AI Studio")

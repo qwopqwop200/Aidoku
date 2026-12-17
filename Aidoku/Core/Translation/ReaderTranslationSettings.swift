@@ -23,6 +23,9 @@ struct ReaderCustomTranslationSettings: Equatable, Codable, Sendable {
 
 /// Request options any OpenAI-compatible server may take; nil/blank = the app default.
 struct ReaderTranslationRequestOptions: Equatable, Codable, Sendable {
+    static let defaultPrimaryRetryCount = 0
+    static let defaultFallbackRetryCount = 0
+
     var temperature: Double?
     var topP: Double?
     var maxOutputTokens: Int?
@@ -33,6 +36,8 @@ struct ReaderTranslationRequestOptions: Equatable, Codable, Sendable {
     var repetitionPenalty: Double?
     /// Seconds; nil = automatic (longer when reasoning).
     var timeout: Double?
+    /// Extra attempts after a failed or unusable reply; nil = automatic.
+    var retryCount: Int?
     /// "Name: value" per line.
     var extraHeaders: String?
     /// A JSON object merged into the request body (null removes a key).
@@ -48,6 +53,7 @@ struct ReaderTranslationRequestOptions: Equatable, Codable, Sendable {
         configuration.presencePenalty = presencePenalty
         configuration.repetitionPenalty = repetitionPenalty
         if let timeout { configuration.timeout = timeout }
+        if let retryCount { configuration.retryCount = retryCount }
         configuration.extraHeaders = (extraHeaders ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         configuration.extraBody = (extraBody ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -238,7 +244,8 @@ struct ReaderTranslationSettings: Equatable, Sendable {
             instructions: metadataInstructions.isEmpty ? RemoteTranslationConfiguration.defaultInstructions : metadataInstructions,
             reasoningEffort: reasoningEffort,
             // Model defaults may enable reasoning too; only explicit none uses the shorter wait.
-            timeout: reasoningEffort == .none ? 120 : 300
+            timeout: reasoningEffort == .none ? 120 : 300,
+            retryCount: ReaderTranslationRequestOptions.defaultPrimaryRetryCount
         )
         custom.options?.apply(to: &configuration)
         return configuration
@@ -263,7 +270,8 @@ struct ReaderTranslationSettings: Equatable, Sendable {
             provider: provider, apiProtocol: custom.fallbackAPIProtocol ?? primary.apiProtocol,
             baseURL: provider == .openAI ? "https://api.openai.com" : fallbackBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
             model: fallback, credentialAccount: fallbackCredentialAccount, credentialGeneration: credentialGeneration,
-            instructions: primary.instructions, reasoningEffort: custom.fallbackReasoningEffort ?? .modelDefault, timeout: 300)
+            instructions: primary.instructions, reasoningEffort: custom.fallbackReasoningEffort ?? .modelDefault, timeout: 300,
+            retryCount: ReaderTranslationRequestOptions.defaultFallbackRetryCount)
         custom.fallbackOptions?.apply(to: &configuration)
         return configuration
     }

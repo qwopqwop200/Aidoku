@@ -203,7 +203,7 @@ struct ReaderTranslationSettingsView: View {
                     }
                     .accessibilityIdentifier("translation.apiProtocol")
                 }
-                extraRows(options, id: id)
+                extraRows(options, id: id, fallback: fallback)
             } header: {
                 Text(NSLocalizedString("TRANSLATION_REQUEST_OPTIONS"))
             } footer: {
@@ -212,14 +212,14 @@ struct ReaderTranslationSettingsView: View {
         }
         .navigationTitle(NSLocalizedString(fallback ? "TRANSLATION_FALLBACK" : "TRANSLATION_PROVIDER"))
         .navigationBarTitleDisplayMode(.inline)
-        // Number pads have no return key; a typed number is kept when editing ends.
         .scrollDismissesKeyboard(.interactively)
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button(NSLocalizedString("DONE")) {
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                }
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { note in
+            guard let field = note.object as? UITextField,
+                  field.keyboardType == .numberPad || field.keyboardType == .decimalPad || field.keyboardType == .numbersAndPunctuation
+            else { return }
+            DispatchQueue.main.async {
+                let end = field.endOfDocument
+                field.selectedTextRange = field.textRange(from: end, to: end)
             }
         }
     }
@@ -246,8 +246,8 @@ struct ReaderTranslationSettingsView: View {
             TextField(placeholder, value: value, format: .number.grouping(.never))
                 .foregroundStyle(Color.secondaryLabel)
                 .multilineTextAlignment(.trailing)
-                // The decimal pad has no minus key.
-                .keyboardType(signed ? .numbersAndPunctuation : .decimalPad)
+                .keyboardType(.numbersAndPunctuation)
+                .submitLabel(.done)
                 .accessibilityIdentifier(id)
         }
     }
@@ -259,15 +259,27 @@ struct ReaderTranslationSettingsView: View {
             TextField(placeholder, value: value, format: .number.grouping(.never))
                 .foregroundStyle(Color.secondaryLabel)
                 .multilineTextAlignment(.trailing)
-                .keyboardType(.numberPad)
+                .keyboardType(.numbersAndPunctuation)
+                .submitLabel(.done)
                 .accessibilityIdentifier(id)
         }
     }
 
     @ViewBuilder
-    private func extraRows(_ options: Binding<ReaderTranslationRequestOptions>, id: String) -> some View {
+    private func extraRows(_ options: Binding<ReaderTranslationRequestOptions>, id: String, fallback: Bool) -> some View {
         let headers = optional(options.extraHeaders), body = optional(options.extraBody)
+        let defaultRetries = fallback ? ReaderTranslationRequestOptions.defaultFallbackRetryCount : ReaderTranslationRequestOptions.defaultPrimaryRetryCount
+        let retryCount = Binding<Int>(
+            get: { options.wrappedValue.retryCount ?? defaultRetries },
+            set: { options.wrappedValue.retryCount = $0 == defaultRetries ? nil : $0 }
+        )
         numberRow("TRANSLATION_TIMEOUT", value: options.timeout, placeholder: NSLocalizedString("TRANSLATION_AUTO"), id: id + ".timeout")
+        Picker(NSLocalizedString("TRANSLATION_RETRY_COUNT"), selection: retryCount) {
+            ForEach(0...RemoteTranslationConfiguration.maximumRetryCount, id: \.self) { count in
+                Text(String(count)).tag(count)
+            }
+        }
+        .accessibilityIdentifier(id + ".retryCount")
         VStack(alignment: .leading, spacing: 4) {
             Text(NSLocalizedString("TRANSLATION_EXTRA_HEADERS"))
             TextField(NSLocalizedString("TRANSLATION_EXTRA_HEADERS_PLACEHOLDER"), text: headers, axis: .vertical)

@@ -54,12 +54,17 @@ enum PipelineTranslation {
                           configuration: RemoteTranslationConfiguration, fallback: RemoteTranslationConfiguration? = nil,
                           sourceLanguage: String = "ja", targetLanguage: String = "ko", imageJPEG: Data? = nil,
                           glossary: PipelineGlossary? = nil,
+                          execute: (@Sendable (@escaping @Sendable () async throws -> RemoteTranslationBatchResult) async throws -> RemoteTranslationBatchResult)? = nil,
+                          retryDelay: (@Sendable (Error, Int) -> UInt64)? = nil,
                           terms: (@Sendable ([RemoteTranslationTerm]) -> Void)? = nil) async throws -> [PipelineBlock] {
         var texts: [String: RemoteTranslatedSegment] = [:], names: [RemoteTranslationTerm] = []
         try await withThrowingTaskGroup(of: RemoteTranslationBatchResult.self) { group in
             for request in requests(for: blocks, pageSize: pageSize, sourceLanguage: sourceLanguage,
                                     targetLanguage: targetLanguage, imageJPEG: imageJPEG, glossary: glossary) {
-                group.addTask { try await reply(request, client: client, configuration: configuration, fallback: fallback) }
+                group.addTask {
+                    try await reply(request, client: client, configuration: configuration, fallback: fallback,
+                                    execute: execute, retryDelay: retryDelay)
+                }
             }
             for try await result in group {
                 for segment in result.translations { texts[segment.id] = segment }
@@ -85,21 +90,73 @@ enum PipelineTranslation {
 
     /// A page answer that is cut off at the output cap (a sampling loop) or otherwise unusable (broken
     /// JSON, wrong schema) gets one more call: the fallback model when set (also after a server or network
-    /// failure), else another seed, since the same seed can repeat the fault.
+    /// failure), else another seed, since the same seed can repeat the fault. When either model sets a
+    /// `retryCount`, each model retries up to its own limit before falling back or failing.
     static func reply(_ request: RemoteTranslationRequest, client: any RemoteTranslating,
                       configuration: RemoteTranslationConfiguration,
-                      fallback: RemoteTranslationConfiguration? = nil) async throws -> RemoteTranslationBatchResult {
+                      fallback: RemoteTranslationConfiguration? = nil,
+                      execute: (@Sendable (@escaping @Sendable () async throws -> RemoteTranslationBatchResult) async throws -> RemoteTranslationBatchResult)? = nil,
+                      retryDelay: (@Sendable (Error, Int) -> UInt64)? = nil) async throws -> RemoteTranslationBatchResult {
+        func send(_ current: RemoteTranslationRequest, _ config: RemoteTranslationConfiguration) async throws -> RemoteTranslationBatchResult {
+            if let execute {
+                return try await execute { try await client.translate(current, configuration: config) }
+            }
+            return try await client.translate(current, configuration: config)
+        }
+        guard configuration.retryCount != nil || fallback?.retryCount != nil else {
+            do {
+                return try await send(request, configuration)
+            } catch let error where fallback != nil && (RemoteTranslationError.isUnusableReply(error) || RemoteTranslationError.isServerOrNetworkFailure(error)) {
+                try Task.checkCancellation()
+                ReaderTranslationDiagnostics.record("api_fallback", count: request.segments.count)
+                return try await send(request, fallback!)
+            } catch where RemoteTranslationError.isUnusableReply(error) && request.samplingSeed == 0 {
+                try Task.checkCancellation()
+                var retry = request
+                retry.samplingSeed = 1
+                return try await send(retry, configuration)
+            }
+        }
+        func attempt(_ config: RemoteTranslationConfiguration, maxRetries: (Error) -> Int) async throws -> RemoteTranslationBatchResult {
+            var current = request
+            var retryIndex = 0
+            while true {
+                do {
+                    return try await send(current, config)
+                } catch {
+                    try Task.checkCancellation()
+                    let isUnusable = RemoteTranslationError.isUnusableReply(error)
+                    let isTransient = RemoteTranslationError.isServerOrNetworkFailure(error)
+                    guard (isUnusable || isTransient), retryIndex < maxRetries(error) else { throw error }
+                    current.samplingSeed &+= 1
+                    if !isUnusable, let delay = retryDelay?(error, retryIndex), delay > 0 {
+                        try await Task.sleep(nanoseconds: delay)
+                    }
+                    retryIndex += 1
+                }
+            }
+        }
+        let primaryRetries: (Error) -> Int = if let configured = configuration.retryCount {
+            { _ in configured }
+        } else {
+            { error in fallback != nil ? 0 : (RemoteTranslationError.isUnusableReply(error) ? 1 : 0) }
+        }
         do {
-            return try await client.translate(request, configuration: configuration)
+            return try await attempt(configuration, maxRetries: primaryRetries)
         } catch let error where fallback != nil && (RemoteTranslationError.isUnusableReply(error) || RemoteTranslationError.isServerOrNetworkFailure(error)) {
             try Task.checkCancellation()
             ReaderTranslationDiagnostics.record("api_fallback", count: request.segments.count)
-            return try await client.translate(request, configuration: fallback!)
-        } catch where RemoteTranslationError.isUnusableReply(error) && request.samplingSeed == 0 {
-            try Task.checkCancellation()
-            var retry = request
-            retry.samplingSeed = 1
-            return try await client.translate(retry, configuration: configuration)
+            let fallbackConfig = fallback!
+            let fallbackRetries: (Error) -> Int = if let configured = fallbackConfig.retryCount {
+                { _ in configured }
+            } else {
+                { error in
+                    if RemoteTranslationError.isUnusableReply(error) { return 1 }
+                    if case .httpStatus(429, _)? = error as? RemoteTranslationError { return 3 }
+                    return 2
+                }
+            }
+            return try await attempt(fallbackConfig, maxRetries: fallbackRetries)
         }
     }
 

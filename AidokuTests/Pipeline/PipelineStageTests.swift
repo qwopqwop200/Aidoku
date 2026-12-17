@@ -1265,6 +1265,47 @@ struct PipelineStageTests {
         }
     }
 
+    @Test func customRetryCountsApplyPerModelBeforeFallback() async throws {
+        var primary = RemoteTranslationConfiguration(provider: .custom, apiProtocol: .responses,
+            baseURL: "https://llm.example/v1", model: "primary", credentialAccount: "test", reasoningEffort: .none)
+        primary.retryCount = 2
+        var fallback = RemoteTranslationConfiguration(provider: .custom, apiProtocol: .responses,
+            baseURL: "https://llm.example/v1", model: "fallback", credentialAccount: "test", reasoningEffort: .modelDefault)
+        fallback.retryCount = 3
+        let request = RemoteTranslationRequest(sourceLanguage: "ja", targetLanguage: "ko", sourceText: "原文")
+
+        // Unusable replies retry primary (1 + 2) with incremented seeds, then fallback (1 + 3).
+        let unusable = TruncatedOnceClient(failures: 6, error: .invalidResponse("broken"))
+        _ = try await PipelineTranslation.reply(request, client: unusable, configuration: primary, fallback: fallback)
+        #expect(await unusable.models == ["primary", "primary", "primary", "fallback", "fallback", "fallback", "fallback"])
+        #expect(await unusable.seeds == [0, 1, 2, 0, 1, 2, 3])
+
+        // Transient server errors follow the same counts and also use a new seed on each retry.
+        let transient = TruncatedOnceClient(failures: 7, error: .httpStatus(503, requestID: nil))
+        await #expect(throws: RemoteTranslationError.self) {
+            _ = try await PipelineTranslation.reply(request, client: transient, configuration: primary, fallback: fallback)
+        }
+        #expect(await transient.models == ["primary", "primary", "primary", "fallback", "fallback", "fallback", "fallback"])
+        #expect(await transient.seeds == [0, 1, 2, 0, 1, 2, 3])
+
+        // Zero retries on both models makes exactly one call per model.
+        primary.retryCount = 0
+        fallback.retryCount = 0
+        let once = TruncatedOnceClient(failures: 2, error: .httpStatus(503, requestID: nil))
+        await #expect(throws: RemoteTranslationError.self) {
+            _ = try await PipelineTranslation.reply(request, client: once, configuration: primary, fallback: fallback)
+        }
+        #expect(await once.models == ["primary", "fallback"])
+
+        // Non-retryable client errors neither retry nor fall back.
+        primary.retryCount = 2
+        let unauthorized = TruncatedOnceClient(failures: 1, error: .httpStatus(401, requestID: nil))
+        await #expect(throws: RemoteTranslationError.self) {
+            _ = try await PipelineTranslation.reply(request, client: unauthorized, configuration: primary, fallback: fallback)
+        }
+        #expect(await unauthorized.models == ["primary"])
+    }
+
     @Test func pageRequestsSplitEvenlyOverTheSegmentCap() {
         func sizes(_ count: Int) -> [Int] {
             let blocks = (0..<count).map { PipelineBlock(id: $0, lines: [], bounds: CGRect(x: 0, y: CGFloat($0) * 10, width: 10, height: 10),

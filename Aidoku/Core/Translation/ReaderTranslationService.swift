@@ -152,27 +152,17 @@ actor ReaderTranslationService {
         // A series page reads its settled names and votes its reply's names (no extra request).
         let glossaryKey = settings.glossaryKey
         let glossary = if let glossaryKey { await TranslationGlossaryStore.shared.glossary(glossaryKey) } else { PipelineGlossary?.none }
-        // Transient failures retry after 1 s and 3 s outside the permit; invalid responses once.
-        var attempt = 0
-        while true {
-            do {
-                return try await limiter.withPermit(priority: priority) {
-                    try await PipelineTranslation.translate(
-                        blocks, pageSize: pageSize, client: client, configuration: configuration,
-                        fallback: settings.fallbackConfiguration, sourceLanguage: settings.sourceLanguage, targetLanguage: settings.targetLanguage,
-                        imageJPEG: imageJPEG, glossary: glossary) { terms in
-                            guard let glossaryKey else { return }
-                            Task { await TranslationGlossaryStore.shared.record(terms, into: glossaryKey) }
-                        }
-                }
-            } catch {
-                guard attempt < Self.retryCount(after: error), Self.isTransient(error, attempt: attempt), !Task.isCancelled else {
-                    throw error
-                }
-                try await Task.sleep(nanoseconds: Self.retryDelay(after: error, attempt: attempt))
-                attempt += 1
+        let fallback = settings.fallbackConfiguration
+        let limiter = limiter
+        return try await PipelineTranslation.translate(
+            blocks, pageSize: pageSize, client: client, configuration: configuration,
+            fallback: fallback, sourceLanguage: settings.sourceLanguage, targetLanguage: settings.targetLanguage,
+            imageJPEG: imageJPEG, glossary: glossary,
+            execute: { operation in try await limiter.withPermit(priority: priority, operation) },
+            retryDelay: { error, attempt in Self.retryDelay(after: error, attempt: attempt) }) { terms in
+                guard let glossaryKey else { return }
+                Task { await TranslationGlossaryStore.shared.record(terms, into: glossaryKey) }
             }
-        }
     }
 
     static let retryDelays: [UInt64] = [1_000_000_000, 3_000_000_000]
