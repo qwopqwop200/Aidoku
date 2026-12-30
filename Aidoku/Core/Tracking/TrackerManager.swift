@@ -46,6 +46,21 @@ actor TrackerManager {
 
     struct TrackingState: Codable {
         var pendingPageUpdates: [PageTrackUpdate] = []
+
+        @discardableResult
+        mutating func finishBatch(_ batch: [PageTrackUpdate], failures: Set<PageTrackUpdate>) -> [PageTrackUpdate] {
+            let attempted = Set(batch)
+            var retries: [PageTrackUpdate] = []
+            pendingPageUpdates = pendingPageUpdates.compactMap { update in
+                guard attempted.contains(update) else { return update }
+                guard failures.contains(update) else { return nil }
+                var retry = update
+                retry.failCount += 1
+                retries.append(retry)
+                return retry
+            }
+            return retries
+        }
     }
     private var pendingByKey: [PageTrackUpdate.Key: PageTrackUpdate] = [:]
     private var trackingState: TrackingState {
