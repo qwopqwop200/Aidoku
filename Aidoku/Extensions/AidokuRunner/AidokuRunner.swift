@@ -172,6 +172,26 @@ extension AidokuRunner.Manga {
     var identifier: MangaIdentifier {
         .init(sourceKey: sourceKey, mangaKey: key)
     }
+
+    var pageCount: Int? {
+        Self.parsePageCount(from: description)
+    }
+
+    static func parsePageCount(from description: String?) -> Int? {
+        guard let description, !description.isEmpty else { return nil }
+        for rawLine in description.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.count > 6, line.prefix(6).caseInsensitiveCompare("Pages:") == .orderedSame else {
+                continue
+            }
+            let value = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+            let digits = value.prefix(while: \.isNumber)
+            if let count = Int(digits), count > 0 {
+                return count
+            }
+        }
+        return nil
+    }
 }
 
 extension AidokuRunner.PublishingStatus {

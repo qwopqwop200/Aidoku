@@ -126,6 +126,13 @@ class MangaCollectionViewController: BaseCollectionViewController {
                 self.dataSource.apply(snapshot)
             }
         }
+
+        addObserver(forName: .init(AppSettings.appearance.showPageCount.key)) { [weak self] _ in
+            guard let self else { return }
+            var snapshot = self.dataSource.snapshot()
+            snapshot.reloadItems(snapshot.itemIdentifiers)
+            self.dataSource.apply(snapshot, animatingDifferences: false)
+        }
     }
 
     // MARK: Collection View Layout
@@ -171,6 +178,7 @@ extension MangaCollectionViewController {
             cell.identifier = MangaIdentifier(sourceKey: manga.sourceKey, mangaKey: manga.key)
             cell.title = manga.title
             cell.showsBookmark = self?.bookmarkedItems.contains(manga.key) ?? false
+            cell.pageCount = AppSettings.appearance.showPageCount.get() ? manga.pageCount : nil
             cell.startImageLoad(url: manga.cover.flatMap { URL(string: $0) })
         }
     }

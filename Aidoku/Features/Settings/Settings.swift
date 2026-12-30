@@ -212,6 +212,11 @@ extension Settings {
                     key: AppSettings.appearance.layout.key,
                     title: NSLocalizedString("LAYOUT"),
                     value: .custom
+                ),
+                .init(
+                    key: AppSettings.appearance.showPageCount.key,
+                    title: NSLocalizedString("SHOW_PAGE_COUNT"),
+                    value: .toggle(.init())
                 )
             ]))
         )

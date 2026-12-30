@@ -20,7 +20,10 @@ struct MangaCoverView: View {
     var contentMode: ContentMode = .fill
     var placeholder = "MangaPlaceholder"
     var bookmarked: Bool = false
+    var pageCount: Int?
     var animation: Animation? = .default
+
+    @AppStorage("Appearance.showPageCount") private var showPageCount = true
 
     var body: some View {
         SourceImageView(
@@ -36,6 +39,10 @@ struct MangaCoverView: View {
         .overlay(
             bookmarkView,
             alignment: .topTrailing
+        )
+        .overlay(
+            pageCountView,
+            alignment: .topLeading
         )
         .clipShape(RoundedRectangle(cornerRadius: 5))
         .overlay(
@@ -53,6 +60,21 @@ struct MangaCoverView: View {
                 .foregroundStyle(.tint)
                 .frame(width: 17, height: 27, alignment: .topTrailing)
                 .padding(.trailing, 8)
+        } else {
+            EmptyView()
+        }
+    }
+
+    @ContentBuilder
+    var pageCountView: some View {
+        if showPageCount, let pageCount, pageCount > 0 {
+            Text("\(pageCount)P")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1.5)
+                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                .padding(4)
         } else {
             EmptyView()
         }

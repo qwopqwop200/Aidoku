@@ -465,6 +465,7 @@
 "APPEARANCE_DARK" = "Dark";
 "USE_SYSTEM_APPEARANCE" = "Use System Appearance";
 "LAYOUT" = "Layout";
+"SHOW_PAGE_COUNT" = "Show Page Count";
 "STANDARD" = "Standard";
 "COMPACT" = "Compact";
 "CUSTOM" = "Custom";

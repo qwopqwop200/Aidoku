@@ -736,6 +736,7 @@
 "ICLOUD_SYNC_TEXT_EXPERIMENTAL" = "iCloud 동기화는 실험적인 기능입니다. 활성화하거나 비활성화하면 데이터 손실이 발생할 수 있습니다.";
 "ICLOUD_SYNC_TEXT_SIDELOADED" = "iCloud 동기화는 TestFlight를 통해 설치된 경우에만 사용할 수 있습니다.";
 "LAYOUT" = "레이아웃";
+"SHOW_PAGE_COUNT" = "페이지 수 표시";
 "STANDARD" = "표준";
 "COMPACT" = "좁게";
 "CUSTOM" = "사용자 지정";

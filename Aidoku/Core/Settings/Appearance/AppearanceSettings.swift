@@ -14,7 +14,8 @@ struct AppearanceSettings: Sendable {
             appearance,
             layout,
             customPortraitRows,
-            customLandscapeRows
+            customLandscapeRows,
+            showPageCount
         ]
     }
 
@@ -24,4 +25,5 @@ struct AppearanceSettings: Sendable {
     let layout = SettingsKey<Layout>("Appearance.layout", default: .standard)
     let customPortraitRows = SettingsKey<Int>("Appearance.customPortraitRows", default: UIDevice.current.userInterfaceIdiom == .pad ? 5 : 2)
     let customLandscapeRows = SettingsKey<Int>("Appearance.customLandscapeRows", default: UIDevice.current.userInterfaceIdiom == .pad ? 6 : 4)
+    let showPageCount = SettingsKey<Bool>("Appearance.showPageCount", default: true)
 }

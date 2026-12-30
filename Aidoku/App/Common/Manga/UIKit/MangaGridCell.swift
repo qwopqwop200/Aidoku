@@ -33,11 +33,28 @@ class MangaGridCell: UICollectionViewCell {
 
     var badgeNumber: Int {
         get { badgeView.badgeNumber }
-        set { badgeView.badgeNumber = newValue }
+        set {
+            badgeView.badgeNumber = newValue
+            updatePageCountBadgeVisibility()
+        }
     }
     var badgeNumber2: Int {
         get { badgeView.badgeNumber2 }
-        set { badgeView.badgeNumber2 = newValue }
+        set {
+            badgeView.badgeNumber2 = newValue
+            updatePageCountBadgeVisibility()
+        }
+    }
+
+    var pageCount: Int? {
+        didSet {
+            if let pageCount, pageCount > 0 {
+                pageCountLabel.text = "\(pageCount)P"
+            } else {
+                pageCountLabel.text = nil
+            }
+            updatePageCountBadgeVisibility()
+        }
     }
 
     let imageView = GIFImageView()
@@ -46,6 +63,24 @@ class MangaGridCell: UICollectionViewCell {
     private let gradient = CAGradientLayer()
 
     private lazy var badgeView = DoubleBadgeView()
+
+    private let pageCountBadgeView: UIView = {
+        let view = UIView()
+        view.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        view.layer.cornerRadius = 4
+        view.clipsToBounds = true
+        view.isHidden = true
+        view.isUserInteractionEnabled = false
+        return view
+    }()
+
+    private let pageCountLabel: UILabel = {
+        let label = UILabel()
+        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .white
+        label.textAlignment = .center
+        return label
+    }()
 
     private let bookmarkView = UIImageView()
     private let highlightView = UIView()
@@ -110,6 +145,9 @@ class MangaGridCell: UICollectionViewCell {
 
         contentView.addSubview(badgeView)
 
+        pageCountBadgeView.addSubview(pageCountLabel)
+        contentView.addSubview(pageCountBadgeView)
+
         bookmarkView.isHidden = true
         bookmarkView.image = UIImage(named: "bookmark")
         bookmarkView.contentMode = .scaleAspectFit
@@ -131,6 +169,8 @@ class MangaGridCell: UICollectionViewCell {
         overlayView.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         badgeView.translatesAutoresizingMaskIntoConstraints = false
+        pageCountBadgeView.translatesAutoresizingMaskIntoConstraints = false
+        pageCountLabel.translatesAutoresizingMaskIntoConstraints = false
         bookmarkView.translatesAutoresizingMaskIntoConstraints = false
         highlightView.translatesAutoresizingMaskIntoConstraints = false
         selectionView.translatesAutoresizingMaskIntoConstraints = false
@@ -153,6 +193,13 @@ class MangaGridCell: UICollectionViewCell {
             badgeView.heightAnchor.constraint(equalToConstant: 20),
             badgeView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
             badgeView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 5),
+
+            pageCountBadgeView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+            pageCountBadgeView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 5),
+            pageCountLabel.topAnchor.constraint(equalTo: pageCountBadgeView.topAnchor, constant: 2),
+            pageCountLabel.bottomAnchor.constraint(equalTo: pageCountBadgeView.bottomAnchor, constant: -2),
+            pageCountLabel.leadingAnchor.constraint(equalTo: pageCountBadgeView.leadingAnchor, constant: 5),
+            pageCountLabel.trailingAnchor.constraint(equalTo: pageCountBadgeView.trailingAnchor, constant: -5),
 
             bookmarkView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
             bookmarkView.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -193,7 +240,13 @@ class MangaGridCell: UICollectionViewCell {
         imageView.image = UIImage(named: "MangaPlaceholder")
         imageTask?.cancel()
         imageTask = nil
+        pageCount = nil
         highlightView.alpha = 0
+    }
+
+    private func updatePageCountBadgeVisibility() {
+        let hasPrimaryBadge = badgeView.badgeNumber > 0 || badgeView.badgeNumber2 > 0
+        pageCountBadgeView.isHidden = hasPrimaryBadge || (pageCount ?? 0) <= 0
     }
 }
 

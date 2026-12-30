@@ -73,7 +73,8 @@ struct HomeBigScrollerView: View {
                                     width: Self.coverHeight * 2/3,
                                     height: Self.coverHeight,
                                     downsampleWidth: 400,
-                                    bookmarked: bookmarkedItems.contains(entry.key)
+                                    bookmarked: bookmarkedItems.contains(entry.key),
+                                    pageCount: entry.pageCount
                                 )
                                 .id(entry.cover ?? "") // fixes cover not updating when view is reused
 

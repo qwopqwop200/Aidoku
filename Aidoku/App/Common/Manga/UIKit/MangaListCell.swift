@@ -61,6 +61,24 @@ class MangaListCell: UICollectionViewCell {
         return bookmarkImageView
     }()
 
+    private lazy var pageCountBadgeView: UIView = {
+        let view = UIView()
+        view.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        view.layer.cornerRadius = 4
+        view.clipsToBounds = true
+        view.isHidden = true
+        view.isUserInteractionEnabled = false
+        return view
+    }()
+
+    private lazy var pageCountLabel: UILabel = {
+        let label = UILabel()
+        label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        label.textColor = .white
+        label.textAlignment = .center
+        return label
+    }()
+
     private lazy var titleStackView = {
         let stackView = UIStackView()
         stackView.axis = .vertical
@@ -110,6 +128,8 @@ class MangaListCell: UICollectionViewCell {
         selectionView.isHidden = true // not editing by default
 
         coverImageView.addSubview(bookmarkImageView)
+        pageCountBadgeView.addSubview(pageCountLabel)
+        coverImageView.addSubview(pageCountBadgeView)
 
         titleStackView.addArrangedSubview(titleLabel)
         titleStackView.addArrangedSubview(subtitleLabel)
@@ -124,6 +144,8 @@ class MangaListCell: UICollectionViewCell {
     func constrain() {
         coverImageView.translatesAutoresizingMaskIntoConstraints = false
         bookmarkImageView.translatesAutoresizingMaskIntoConstraints = false
+        pageCountBadgeView.translatesAutoresizingMaskIntoConstraints = false
+        pageCountLabel.translatesAutoresizingMaskIntoConstraints = false
         titleStackView.translatesAutoresizingMaskIntoConstraints = false
         selectionView.translatesAutoresizingMaskIntoConstraints = false
         badgeView.translatesAutoresizingMaskIntoConstraints = false
@@ -147,6 +169,13 @@ class MangaListCell: UICollectionViewCell {
             bookmarkImageView.topAnchor.constraint(equalTo: coverImageView.topAnchor),
             bookmarkImageView.widthAnchor.constraint(equalToConstant: 17),
             bookmarkImageView.heightAnchor.constraint(equalToConstant: 27),
+
+            pageCountBadgeView.topAnchor.constraint(equalTo: coverImageView.topAnchor, constant: 4),
+            pageCountBadgeView.leadingAnchor.constraint(equalTo: coverImageView.leadingAnchor, constant: 4),
+            pageCountLabel.topAnchor.constraint(equalTo: pageCountBadgeView.topAnchor, constant: 1.5),
+            pageCountLabel.bottomAnchor.constraint(equalTo: pageCountBadgeView.bottomAnchor, constant: -1.5),
+            pageCountLabel.leadingAnchor.constraint(equalTo: pageCountBadgeView.leadingAnchor, constant: 4),
+            pageCountLabel.trailingAnchor.constraint(equalTo: pageCountBadgeView.trailingAnchor, constant: -4),
 
             textTrailingConstraint!,
             titleStackView.leadingAnchor.constraint(equalTo: coverImageView.trailingAnchor, constant: 12),
@@ -172,6 +201,8 @@ class MangaListCell: UICollectionViewCell {
         imageTask?.cancel()
         imageTask = nil
         setBadgeVisible(false)
+        pageCountBadgeView.isHidden = true
+        pageCountLabel.text = nil
         alpha = 1
     }
 
@@ -249,6 +280,13 @@ extension MangaListCell {
         subtitleLabel.text = manga.authors?.joined(separator: ", ")
         subtitleLabel.isHidden = subtitleLabel.text?.isEmpty ?? true
         bookmarkImageView.image = isBookmarked ? UIImage(systemName: "bookmark.fill") : nil
+        if AppSettings.appearance.showPageCount.get(), let pageCount = manga.pageCount, pageCount > 0 {
+            pageCountLabel.text = "\(pageCount)P"
+            pageCountBadgeView.isHidden = false
+        } else {
+            pageCountLabel.text = nil
+            pageCountBadgeView.isHidden = true
+        }
 
         if let tags = manga.tags, !tags.isEmpty {
             tagScrollView.tags = tags

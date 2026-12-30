@@ -109,7 +109,8 @@ struct HomeGridView: View {
                 source: source,
                 title: entry.title,
                 coverImage: entry.cover ?? "",
-                bookmarked: inLibrary
+                bookmarked: inLibrary,
+                pageCount: entry.pageCount
             )
         }
         .buttonStyle(MangaGridButtonStyle())

@@ -14,6 +14,9 @@ struct MangaGridItem: View {
     let title: String
     let coverImage: String
     var bookmarked: Bool = false
+    var pageCount: Int?
+
+    @AppStorage("Appearance.showPageCount") private var showPageCount = true
 
     static let gradient = Gradient(
         colors: (0...24).map { offset -> Color in
@@ -43,6 +46,10 @@ struct MangaGridItem: View {
             .overlay(
                 bookmarkView,
                 alignment: .topTrailing
+            )
+            .overlay(
+                pageCountView,
+                alignment: .topLeading
             )
             .contentShape(RoundedRectangle(cornerRadius: 5))
             .clipShape(RoundedRectangle(cornerRadius: 5))
@@ -76,6 +83,21 @@ struct MangaGridItem: View {
                 .foregroundStyle(.tint)
                 .frame(width: 17, height: 27, alignment: .topTrailing)
                 .padding(.trailing, 8)
+        } else {
+            EmptyView()
+        }
+    }
+
+    @ContentBuilder
+    var pageCountView: some View {
+        if showPageCount, let pageCount, pageCount > 0 {
+            Text("\(pageCount)P")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                .padding(5)
         } else {
             EmptyView()
         }
